@@ -1,0 +1,21 @@
+{
+    "url_base": "https://aureumro.com",
+    "prefixo_usuario": "meuusuario",
+    "total_numericas": 3,
+    "senha_padrao": "SUA_SENHA_AQUI",
+    "contas_extras": [
+        "outra_conta",
+        {
+            "usuario": "conta_com_senha_diferente",
+            "senha": "SENHA_ESPECIFICA"
+        }
+    ],
+    "cooldown_votos_horas": 11,
+    "votos_esperados": 2,
+    "max_tentativas": 2,
+    "paralelo": 1,
+    "headless": false,
+    "navegador": "auto",
+    "timeout_ms": 15000,
+    "espera_confirmacao_voto_s": 8
+}
