@@ -11,6 +11,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.parse
 import webbrowser
@@ -20,6 +21,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 import bot_aureum as bot
 
@@ -54,13 +56,16 @@ def resolver_dir_ui() -> Path:
     return Path(__file__).resolve().parent / "ui"
 
 
-def _comando_agendamento(config_path: Path, status_path: Path) -> str:
+def _partes_comando_agendamento(
+    config_path: Path, status_path: Path
+) -> tuple[str, str, str]:
     args_comuns = f'--headless --sem-pausa --config "{config_path}"'
     if status_path != bot.DEFAULT_STATUS_PATH:
         args_comuns += f' --status-file "{status_path}"'
 
     if getattr(sys, "frozen", False):
-        return f'"{Path(sys.executable).resolve()}" {args_comuns}'
+        exe_path = Path(sys.executable).resolve()
+        return str(exe_path), args_comuns, str(exe_path.parent)
 
     python_exe = Path(sys.executable).resolve()
     if platform.system() == "Windows":
@@ -68,7 +73,12 @@ def _comando_agendamento(config_path: Path, status_path: Path) -> str:
         if pythonw.exists():
             python_exe = pythonw
     script_path = Path(bot.__file__).resolve()
-    return f'"{python_exe}" "{script_path}" {args_comuns}'
+    return str(python_exe), f'"{script_path}" {args_comuns}', str(script_path.parent)
+
+
+def _comando_agendamento(config_path: Path, status_path: Path) -> str:
+    exe, args, _ = _partes_comando_agendamento(config_path, status_path)
+    return f'"{exe}" {args}'
 
 
 def _calcular_horarios_12h(hora_inicial: str) -> tuple[str, str]:
@@ -87,6 +97,89 @@ def _cron_exemplo_12h(hora_inicial: str, config_path: Path, status_path: Path) -
     hh2, _ = h2.split(":")
     cmd = _comando_agendamento(config_path, status_path)
     return f"{int(mm)} {int(hh1)},{int(hh2)} * * * {cmd}"
+
+
+def _decodificar_saida(dados: bytes | str | None) -> str:
+    if dados is None:
+        return ""
+    if isinstance(dados, str):
+        return dados
+    for enc in ("utf-8", "cp850", "cp1252"):
+        try:
+            return dados.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return dados.decode("utf-8", errors="replace")
+
+
+def _rodar_schtasks(args: list[str], timeout: int = 15) -> tuple[int, str, str]:
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "timeout": timeout,
+        "check": False,
+    }
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if create_no_window:
+        kwargs["creationflags"] = create_no_window
+    proc = subprocess.run(["schtasks", *args], **kwargs)
+    return (
+        proc.returncode,
+        _decodificar_saida(proc.stdout),
+        _decodificar_saida(proc.stderr),
+    )
+
+
+def _gerar_xml_tarefa_12h(
+    hora_inicial: str, config_path: Path, status_path: Path
+) -> str:
+    h1, _ = _calcular_horarios_12h(hora_inicial)
+    exe, args, workdir = _partes_comando_agendamento(config_path, status_path)
+    hoje_str = datetime.now().strftime("%Y-%m-%d")
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Executa o AureumVoter automaticamente a cada 12 horas.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <Repetition>
+        <Interval>PT12H</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>{hoje_str}T{h1}:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{xml_escape(exe)}</Command>
+      <Arguments>{xml_escape(args)}</Arguments>
+      <WorkingDirectory>{xml_escape(workdir)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
 
 
 def consultar_agendamento(
@@ -111,29 +204,40 @@ def consultar_agendamento(
         return base
 
     try:
-        proc = subprocess.run(
-            ["schtasks", "/Query", "/TN", NOME_TAREFA_WINDOWS, "/FO", "LIST", "/V"],
-            capture_output=True,
-            text=True,
+        rc, saida, _ = _rodar_schtasks(
+            ["/Query", "/TN", NOME_TAREFA_WINDOWS, "/FO", "LIST", "/V"],
             timeout=10,
-            check=False,
         )
     except Exception as erro:
         base["erro"] = str(erro)
         return base
 
-    if proc.returncode != 0:
+    if rc != 0:
         return base
 
     base["ativo"] = True
-    saida = proc.stdout or ""
+
+    # Extrai o horário de início de forma independente de idioma via /XML
+    try:
+        rc_xml, saida_xml, _ = _rodar_schtasks(
+            ["/Query", "/TN", NOME_TAREFA_WINDOWS, "/XML"], timeout=10
+        )
+        if rc_xml == 0:
+            m_xml = re.search(r"<StartBoundary>[^<]*T(\d{2}):(\d{2})", saida_xml)
+            if m_xml:
+                h_ini, h_seg = _calcular_horarios_12h(f"{m_xml.group(1)}:{m_xml.group(2)}")
+                base["hora_inicial"] = h_ini
+                base["horarios"] = [h_ini, h_seg]
+    except Exception:
+        pass
+
     for linha in saida.splitlines():
         if ":" not in linha:
             continue
         chave, valor = linha.split(":", 1)
         chave_norm = chave.strip().lower()
         valor_limpo = valor.strip()
-        if any(k in chave_norm for k in ("hora de início", "start time")):
+        if any(k in chave_norm for k in ("hora de início", "hora de inicio", "start time")):
             m = re.search(r"(\d{1,2}):(\d{2})", valor_limpo)
             if m:
                 hh = int(m.group(1))
@@ -142,9 +246,9 @@ def consultar_agendamento(
                     h_ini, h_seg = _calcular_horarios_12h(f"{hh:02d}:{mm:02d}")
                     base["hora_inicial"] = h_ini
                     base["horarios"] = [h_ini, h_seg]
-        elif any(k in chave_norm for k in ("próxima execução", "next run time")):
+        elif any(k in chave_norm for k in ("próxima execução", "proxima execucao", "next run time")):
             base["proxima_execucao"] = valor_limpo
-        elif any(k in chave_norm for k in ("última execução", "last run time")):
+        elif any(k in chave_norm for k in ("última execução", "ultima execucao", "last run time")):
             base["ultima_execucao"] = valor_limpo
 
     return base
@@ -160,30 +264,28 @@ def configurar_agendamento_12h(
             "No Linux/macOS, use a linha de cron exibida no painel."
         )
 
-    comando = _comando_agendamento(config_path, status_path)
-    proc = subprocess.run(
-        [
-            "schtasks",
-            "/Create",
-            "/TN",
-            NOME_TAREFA_WINDOWS,
-            "/SC",
-            "HOURLY",
-            "/MO",
-            "12",
-            "/ST",
-            h1,
-            "/TR",
-            comando,
-            "/F",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    if proc.returncode != 0:
-        detalhe = (proc.stderr or proc.stdout or "Erro desconhecido").strip()
+    xml_conteudo = _gerar_xml_tarefa_12h(h1, config_path, status_path)
+    tmp_xml: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", suffix=".xml", delete=False
+        ) as tmp:
+            tmp.write(xml_conteudo.encode("utf-16"))
+            tmp_xml = Path(tmp.name)
+
+        rc, stdout, stderr = _rodar_schtasks(
+            ["/Create", "/TN", NOME_TAREFA_WINDOWS, "/XML", str(tmp_xml), "/F"],
+            timeout=15,
+        )
+    finally:
+        if tmp_xml and tmp_xml.exists():
+            try:
+                tmp_xml.unlink()
+            except OSError:
+                pass
+
+    if rc != 0:
+        detalhe = (stderr or stdout or "Erro desconhecido").strip()
         raise RuntimeError(f"Falha ao criar tarefa no Windows: {detalhe}")
 
     info = consultar_agendamento(config_path, status_path, hora_padrao=h1)
@@ -197,16 +299,16 @@ def remover_agendamento_12h(config_path: Path, status_path: Path) -> dict[str, A
     if platform.system() != "Windows":
         raise RuntimeError("Remoção via schtasks disponível apenas no Windows.")
 
-    proc = subprocess.run(
-        ["schtasks", "/Delete", "/TN", NOME_TAREFA_WINDOWS, "/F"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
+    rc, stdout, stderr = _rodar_schtasks(
+        ["/Delete", "/TN", NOME_TAREFA_WINDOWS, "/F"], timeout=15
     )
-    if proc.returncode != 0:
-        detalhe = (proc.stderr or proc.stdout or "").strip()
-        if "não pôde encontrar" not in detalhe.lower() and "cannot find" not in detalhe.lower():
+    if rc != 0:
+        detalhe = (stderr or stdout or "").strip()
+        if (
+            "não pôde encontrar" not in detalhe.lower()
+            and "nao pode encontrar" not in detalhe.lower()
+            and "cannot find" not in detalhe.lower()
+        ):
             raise RuntimeError(f"Falha ao remover tarefa no Windows: {detalhe}")
 
     return consultar_agendamento(config_path, status_path)

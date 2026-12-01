@@ -32,7 +32,14 @@
             headers: { "Content-Type": "application/json" },
             ...options,
         };
-        const res = await fetch(url, opts);
+        let res;
+        try {
+            res = await fetch(url, opts);
+        } catch (_) {
+            throw new Error(
+                "Sem conexão com o painel local. Verifique se o AureumVoter ainda está aberto."
+            );
+        }
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
             throw new Error(body.erro || `Erro HTTP ${res.status}`);

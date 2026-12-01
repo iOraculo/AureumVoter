@@ -157,19 +157,45 @@ class TestWebUI(unittest.TestCase):
         self.assertEqual(code_err, 400)
 
     def test_agendamento_12h_windows_mockado(self) -> None:
-        fake_ok = MagicMock(returncode=0, stdout="Hora de Início: 08:00:00\n", stderr="")
+        xml_capturado: list[str] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> MagicMock:
+            if "/Create" in cmd and "/XML" in cmd:
+                xml_idx = cmd.index("/XML") + 1
+                xml_capturado.append(Path(cmd[xml_idx]).read_bytes().decode("utf-16"))
+                return MagicMock(
+                    returncode=0,
+                    stdout="ÊXITO: Tarefa criada.".encode("cp850"),
+                    stderr=b"",
+                )
+            if "/XML" in cmd:
+                return MagicMock(
+                    returncode=0,
+                    stdout=b"<StartBoundary>2026-12-01T08:30:00</StartBoundary>",
+                    stderr=b"",
+                )
+            return MagicMock(
+                returncode=0,
+                stdout="Hora de Início: 08:30:00\nPróxima Execução: 01/12/2026 20:30:00\n".encode(
+                    "cp850"
+                ),
+                stderr=b"",
+            )
+
         with (
             patch.object(web_ui.platform, "system", return_value="Windows"),
-            patch.object(web_ui.subprocess, "run", return_value=fake_ok) as run_mock,
+            patch.object(web_ui.subprocess, "run", side_effect=fake_run) as run_mock,
         ):
             code, data = self._req("POST", "/api/schedule", {"hora_inicial": "08:30"})
             self.assertEqual(code, 200)
             self.assertTrue(data["ativo"])
             self.assertEqual(data["horarios"], ["08:30", "20:30"])
+            self.assertEqual(len(xml_capturado), 1)
+            self.assertIn("<Interval>PT12H</Interval>", xml_capturado[0])
+            self.assertIn("T08:30:00</StartBoundary>", xml_capturado[0])
+            self.assertIn("<LogonType>InteractiveToken</LogonType>", xml_capturado[0])
             args_create = run_mock.call_args_list[0][0][0]
-            self.assertIn("/MO", args_create)
-            self.assertIn("12", args_create)
-            self.assertIn("08:30", args_create)
+            self.assertIn("/XML", args_create)
 
             code_del, _ = self._req("DELETE", "/api/schedule")
             self.assertEqual(code_del, 200)
