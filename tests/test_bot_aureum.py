@@ -290,6 +290,7 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
         context.pages = [page, popup_tab]
         page.is_closed.return_value = False
         page.wait_for_load_state = AsyncMock()
+        page.wait_for_function = AsyncMock()
         page.mouse.wheel = AsyncMock()
         page.bring_to_front = AsyncMock()
 
@@ -405,6 +406,29 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(botao_entrar.last.click.await_count, 2)
         reg_mock.assert_awaited_once_with(65.0)
         self.assertTrue(any(call.args == (65.0,) for call in sleep_mock.await_args_list))
+
+    async def test_controle_rate_limit_janela_3_logins_por_minuto(self) -> None:
+        limiter = bot.ControleRateLimit(max_logins_por_janela=3, janela_s=65.0)
+        logger = MagicMock()
+        relogio = [0.0]
+
+        async def fake_sleep(seg: float) -> None:
+            relogio[0] += seg
+
+        with (
+            patch.object(bot.time, "monotonic", side_effect=lambda: relogio[0]),
+            patch.object(bot.asyncio, "sleep", side_effect=fake_sleep),
+        ):
+            # 3 logins dentro de 30s passam sem espera
+            for i, ts in enumerate((0.0, 15.0, 30.0), start=1):
+                relogio[0] = ts
+                await limiter.aguardar_se_necessario(f"u{i}", logger)
+            self.assertEqual(relogio[0], 30.0)
+
+            # 4º login aos 45s aguarda até completar 65s desde o 1º login
+            relogio[0] = 45.0
+            await limiter.aguardar_se_necessario("u4", logger)
+            self.assertGreaterEqual(relogio[0], 65.0)
 
     async def test_webhook_discord_respeita_notificar_apenas_erros(self) -> None:
         logger = MagicMock()

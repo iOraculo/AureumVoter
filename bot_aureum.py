@@ -454,33 +454,59 @@ async def fechar_abas_extras(context: BrowserContext, pagina_principal: Page) ->
 
 
 class ControleRateLimit:
-    """Coordena pausas globais quando o site retorna 'Muitas tentativas' no login."""
+    """Coordena ritmo seguro de login (máx. 3 por minuto) e pausas após 'Muitas tentativas'."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_logins_por_janela: int = 3, janela_s: float = 65.0) -> None:
         self._bloqueado_ate: float = 0.0
+        self._max_logins = max_logins_por_janela
+        self._janela_s = janela_s
+        self._logins_recentes: list[float] = []
         self._lock = asyncio.Lock()
 
     async def aguardar_se_necessario(self, usuario: str, logger: logging.Logger) -> None:
-        avisou = False
+        avisou_bloqueio = False
+        avisou_janela = False
         while True:
+            agora = time.monotonic()
             async with self._lock:
-                restante = self._bloqueado_ate - time.monotonic()
-            if restante <= 0:
-                return
-            if not avisou:
+                restante_bloqueio = self._bloqueado_ate - agora
+                if restante_bloqueio > 0:
+                    espera = restante_bloqueio
+                    motivo = "bloqueio"
+                else:
+                    self._logins_recentes = [
+                        t for t in self._logins_recentes if (agora - t) < self._janela_s
+                    ]
+                    if len(self._logins_recentes) < self._max_logins:
+                        self._logins_recentes.append(agora)
+                        return
+                    espera = self._janela_s - (agora - self._logins_recentes[0])
+                    motivo = "janela"
+
+            if motivo == "bloqueio" and not avisou_bloqueio:
                 logger.info(
                     "[%s] Aguardando %.0fs de pausa global após limite de tentativas do site...",
                     usuario,
-                    restante,
+                    espera,
                 )
-                avisou = True
-            await asyncio.sleep(min(restante, 2.0))
+                avisou_bloqueio = True
+            elif motivo == "janela" and not avisou_janela:
+                logger.info(
+                    "[%s] Ritmo seguro de login (máx. %d por minuto): aguardando %.0fs...",
+                    usuario,
+                    self._max_logins,
+                    espera,
+                )
+                avisou_janela = True
+
+            await asyncio.sleep(min(max(espera, 0.5), 2.0))
 
     async def registrar_bloqueio(self, segundos: float) -> None:
         async with self._lock:
             novo_ate = time.monotonic() + segundos
             if novo_ate > self._bloqueado_ate:
                 self._bloqueado_ate = novo_ate
+            self._logins_recentes.clear()
 
 
 async def fazer_login(
@@ -625,6 +651,21 @@ async def executar_votacao(
     await page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
     try:
         await page.wait_for_load_state("networkidle", timeout=8000)
+    except PlaywrightTimeoutError:
+        pass
+
+    try:
+        await page.wait_for_function(
+            """() => {
+                const t = document.body.innerText.toUpperCase();
+                return t.includes('VOTAR AGORA')
+                    || t.includes('AGUARDANDO COOLDOWN')
+                    || t.includes('AGUARDANDO VOTAÇÃO')
+                    || t.includes('AGUARDANDO VOTACAO')
+                    || t.includes('VOTO CONTABILIZADO');
+            }""",
+            timeout=10000,
+        )
     except PlaywrightTimeoutError:
         pass
 
