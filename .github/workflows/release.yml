@@ -27,7 +27,7 @@ jobs:
 
       - name: Gerar executável AureumVoter.exe
         run: |
-          pyinstaller --onefile --name AureumVoter --add-data "ui;ui" --hidden-import web_ui bot_aureum.py
+          pyinstaller --onefile --noconsole --name AureumVoter --add-data "ui;ui" --hidden-import web_ui --hidden-import webview --collect-submodules webview bot_aureum.py
 
       - name: Publicar artefato
         uses: actions/upload-artifact@v4

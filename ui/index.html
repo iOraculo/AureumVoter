@@ -3,92 +3,77 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AureumVoter — Painel de Controle</title>
-    <meta name="description" content="Painel local para gerenciar contas, agendamento de 12h em 12h e logs do AureumVoter.">
+    <title>AureumVoter</title>
+    <meta name="description" content="Painel minimalista do AureumVoter para gerenciar contas, agendamento 12h e console integrado.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
     <div class="app-shell">
         <header class="topbar">
             <div class="brand">
-                <div class="brand-mark" aria-hidden="true">AV</div>
-                <div>
-                    <h1>AureumVoter</h1>
-                    <p class="brand-sub" id="header-clock">Carregando status...</p>
-                </div>
+                <div class="brand-crest" aria-hidden="true">A</div>
+                <h1>AureumVoter</h1>
             </div>
+
+            <nav class="nav-inline" role="tablist" aria-label="Navegação">
+                <button class="tab-btn active" role="tab" data-tab="contas" aria-selected="true">Contas</button>
+                <button class="tab-btn" role="tab" data-tab="agendamento" aria-selected="false">Agendamento 12h</button>
+                <button class="tab-btn" role="tab" data-tab="console" aria-selected="false">Console</button>
+            </nav>
+
             <div class="topbar-actions">
-                <div class="run-indicator" id="run-indicator">
-                    <span class="run-dot"></span>
+                <div class="status-pill" id="run-indicator">
+                    <span class="status-dot"></span>
                     <span id="run-indicator-text">Pronto</span>
                 </div>
-                <button class="btn btn-primary" id="btn-open-run">Executar Agora</button>
-                <button class="btn btn-ghost" id="btn-shutdown" title="Encerra o servidor do painel local">Encerrar Painel</button>
+                <button class="btn btn-gold" id="btn-open-run">Executar</button>
+                <button class="btn btn-icon" id="btn-open-settings" title="Configurações" aria-label="Configurações">⚙</button>
+                <button class="btn btn-ghost btn-sm" id="btn-shutdown" title="Encerrar servidor local">Sair</button>
             </div>
         </header>
-
-        <nav class="tabs" role="tablist" aria-label="Seções do painel">
-            <button class="tab-btn active" role="tab" data-tab="contas" aria-selected="true">Contas</button>
-            <button class="tab-btn" role="tab" data-tab="agendamento" aria-selected="false">Agendamento 12h</button>
-            <button class="tab-btn" role="tab" data-tab="logs" aria-selected="false">Logs &amp; Erros</button>
-            <button class="tab-btn" role="tab" data-tab="config" aria-selected="false">Configurações</button>
-        </nav>
 
         <div class="banner hidden" id="setup-banner"></div>
 
         <!-- TAB: CONTAS -->
         <section class="tab-panel active" id="tab-contas">
-            <div class="stats-grid">
-                <div class="stat-card">
-                    <div class="stat-label">Contas Ativas</div>
-                    <div class="stat-value" id="stat-total">0</div>
-                    <div class="stat-meta" id="stat-paused-meta">0 pausadas</div>
+            <div class="summary-strip">
+                <div class="summary-metrics">
+                    <span class="metric">Contas <strong id="stat-total">0</strong></span>
+                    <span class="metric">Roleta hoje <strong id="stat-roleta">0/0</strong></span>
+                    <span class="metric">Votos disp. <strong id="stat-votos">0</strong></span>
+                    <span class="metric">Agenda 12h <strong id="stat-schedule">—</strong></span>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">Roleta Hoje</div>
-                    <div class="stat-value" id="stat-roleta">0/0</div>
-                    <div class="stat-meta">concluídas no dia</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-label">Votos Disponíveis</div>
-                    <div class="stat-value" id="stat-votos">0</div>
-                    <div class="stat-meta">fora de cooldown</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-label">Agendamento 12h</div>
-                    <div class="stat-value" id="stat-schedule">—</div>
-                    <div class="stat-meta" id="stat-schedule-meta">verificando...</div>
-                </div>
+                <span class="summary-clock" id="header-clock"></span>
             </div>
 
-            <div class="panel">
-                <div class="panel-header">
+            <div class="card">
+                <div class="card-header">
                     <div class="toolbar">
-                        <div class="toolbar-left">
-                            <input type="text" class="search-input" id="account-search" placeholder="Filtrar contas por usuário...">
-                            <button class="btn btn-sm" id="btn-run-selected" disabled>Executar Selecionadas (0)</button>
+                        <div class="toolbar-group">
+                            <input type="text" class="search-input" id="account-search" placeholder="Buscar conta...">
+                            <button class="btn btn-sm hidden" id="btn-run-selected">Rodar selecionadas (0)</button>
                         </div>
-                        <div class="toolbar-right">
-                            <button class="btn" id="btn-open-batch">+ Adicionar em Lote</button>
-                            <button class="btn btn-primary" id="btn-open-add">+ Nova Conta</button>
+                        <div class="toolbar-group">
+                            <button class="btn" id="btn-open-batch">+ Lote</button>
+                            <button class="btn btn-gold" id="btn-open-add">+ Nova Conta</button>
                         </div>
                     </div>
                 </div>
 
-                <div class="table-wrap" id="accounts-table-wrap">
+                <div class="table-wrap">
                     <table>
                         <thead>
                             <tr>
-                                <th style="width: 36px;">
+                                <th style="width: 34px;">
                                     <input type="checkbox" id="select-all-accounts" aria-label="Selecionar todas">
                                 </th>
                                 <th>Conta</th>
-                                <th>Roleta Hoje</th>
+                                <th>Roleta</th>
                                 <th>Votos</th>
-                                <th>Última Conclusão</th>
+                                <th>Última vez</th>
                                 <th style="text-align: right;">Ações</th>
                             </tr>
                         </thead>
@@ -100,51 +85,42 @@
 
         <!-- TAB: AGENDAMENTO 12H -->
         <section class="tab-panel" id="tab-agendamento">
-            <div class="schedule-grid">
-                <div class="panel">
-                    <div class="panel-header">
-                        <div>
-                            <h2 class="panel-title">Execução Automática (12h em 12h)</h2>
-                            <p class="panel-desc">Executa silenciosamente em modo headless e fecha sozinho ao terminar.</p>
-                        </div>
-                        <span class="badge badge-muted" id="sched-status-badge">Verificando</span>
+            <div class="card card-narrow">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Agendamento Automático (12h)</h2>
+                        <p class="card-sub">Executa silenciosamente em segundo plano e encerra ao finalizar.</p>
                     </div>
-                    <div class="panel-body">
-                        <div class="field">
-                            <label for="sched-time">Horário da primeira execução diária</label>
-                            <input type="time" id="sched-time" value="08:00">
-                            <span class="field-hint">O bot será executado automaticamente nesse horário e novamente 12 horas depois.</span>
-                        </div>
-
-                        <div class="time-preview">
-                            <div class="time-chip">
-                                <span>1ª Execução</span>
-                                <strong id="sched-preview-1">08:00</strong>
-                            </div>
-                            <div class="time-chip">
-                                <span>2ª Execução (+12h)</span>
-                                <strong id="sched-preview-2">20:00</strong>
-                            </div>
-                        </div>
-
-                        <div class="toolbar-left">
-                            <button class="btn btn-primary" id="btn-save-schedule">Ativar / Atualizar Agendamento</button>
-                            <button class="btn btn-danger" id="btn-delete-schedule">Desativar</button>
-                        </div>
-                    </div>
+                    <span class="pill pill-muted" id="sched-status-badge">Verificando</span>
                 </div>
+                <div class="card-body">
+                    <div class="field">
+                        <label for="sched-time">Horário da 1ª execução diária</label>
+                        <input type="time" id="sched-time" value="08:00">
+                    </div>
 
-                <div class="panel">
-                    <div class="panel-header">
-                        <div>
-                            <h2 class="panel-title">Detalhes da Tarefa</h2>
-                            <p class="panel-desc" id="sched-platform-note">Agendador de Tarefas do Windows (schtasks)</p>
+                    <div class="time-preview">
+                        <div class="time-chip">
+                            <span>1ª Execução</span>
+                            <strong id="sched-preview-1">08:00</strong>
+                        </div>
+                        <div class="time-chip">
+                            <span>2ª Execução (+12h)</span>
+                            <strong id="sched-preview-2">20:00</strong>
                         </div>
                     </div>
-                    <div class="panel-body">
+
+                    <div class="toolbar-group">
+                        <button class="btn btn-gold" id="btn-save-schedule">Ativar / Atualizar</button>
+                        <button class="btn btn-danger" id="btn-delete-schedule">Desativar</button>
+                    </div>
+
+                    <details class="minimal-details">
+                        <summary>Detalhes da tarefa no sistema</summary>
+                        <p class="card-sub" id="sched-platform-note" style="margin-top: 8px;"></p>
                         <div class="info-list">
                             <div class="info-row">
-                                <span>Nome da tarefa</span>
+                                <span>Tarefa</span>
                                 <strong id="sched-task-name">AureumVoter_12h</strong>
                             </div>
                             <div class="info-row">
@@ -156,81 +132,58 @@
                                 <strong id="sched-last-run">—</strong>
                             </div>
                         </div>
-
-                        <div class="field" style="margin-top: 16px;">
-                            <label id="sched-cmd-label">Comando executado</label>
-                            <div class="code-box">
-                                <code id="sched-cmd-text">—</code>
-                                <button class="btn btn-sm" id="btn-copy-cmd">Copiar</button>
-                            </div>
+                        <div class="code-box">
+                            <code id="sched-cmd-text">—</code>
+                            <button class="btn btn-sm" id="btn-copy-cmd">Copiar</button>
                         </div>
-                    </div>
+                    </details>
                 </div>
             </div>
         </section>
 
-        <!-- TAB: LOGS & ERROS -->
-        <section class="tab-panel" id="tab-logs">
-            <div class="stack-gap">
-                <div class="panel">
-                    <div class="panel-header">
-                        <div>
-                            <h2 class="panel-title">Console de Execução em Tempo Real</h2>
-                            <p class="panel-desc">Atualizado automaticamente via stream enquanto o bot roda.</p>
-                        </div>
-                        <div class="toolbar-right">
-                            <label class="checkbox-row">
-                                <input type="checkbox" id="log-autoscroll" checked>
-                                <span>Auto-scroll</span>
-                            </label>
-                            <button class="btn btn-sm" id="btn-clear-logs">Limpar Tela</button>
-                        </div>
-                    </div>
-                    <div class="panel-body">
-                        <div class="log-console" id="log-console"></div>
-                    </div>
-                </div>
-
-                <div class="panel">
-                    <div class="panel-header">
-                        <div>
-                            <h2 class="panel-title">Screenshots de Erro</h2>
-                            <p class="panel-desc">Capturas salvas automaticamente em caso de falha no login, roleta ou votação.</p>
-                        </div>
-                        <button class="btn btn-sm" id="btn-refresh-shots">Atualizar</button>
-                    </div>
-                    <div class="panel-body">
-                        <div id="screenshots-container"></div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- TAB: CONFIGURAÇÕES -->
-        <section class="tab-panel" id="tab-config">
-            <div class="panel">
-                <div class="panel-header">
+        <!-- TAB: CONSOLE INTEGRADO -->
+        <section class="tab-panel" id="tab-console">
+            <div class="card">
+                <div class="card-header">
                     <div>
-                        <h2 class="panel-title">Configurações Gerais</h2>
-                        <p class="panel-desc" id="config-path-label">config.json</p>
+                        <h2 class="card-title">Console Integrado</h2>
+                        <p class="card-sub">Saída em tempo real do AureumVoter (sem precisar de janela CMD externa).</p>
+                    </div>
+                    <div class="toolbar-group">
+                        <label class="checkbox-row">
+                            <input type="checkbox" id="log-autoscroll" checked>
+                            <span>Auto-scroll</span>
+                        </label>
+                        <button class="btn btn-sm" id="btn-clear-logs">Limpar</button>
                     </div>
                 </div>
-                <form class="panel-body" id="settings-form">
+                <div class="card-body">
+                    <div class="console-box" id="log-console"></div>
+
+                    <details class="minimal-details" id="shots-details">
+                        <summary id="shots-summary">Screenshots de erro</summary>
+                        <div id="screenshots-container"></div>
+                    </details>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- MODAL: CONFIGURAÇÕES -->
+    <div class="modal-backdrop" id="modal-settings" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
+        <div class="modal modal-settings">
+            <div class="modal-header">
+                <h2 id="modal-settings-title">Configurações</h2>
+                <button class="btn btn-ghost btn-sm" data-close-modal="modal-settings">Fechar</button>
+            </div>
+            <form id="settings-form" style="display: contents;">
+                <div class="modal-body">
                     <div class="form-grid">
-                        <div class="form-section-title">Site &amp; Credenciais</div>
-
-                        <div class="field">
-                            <label for="cfg-url-base">URL Base</label>
-                            <input type="text" id="cfg-url-base" required>
-                        </div>
-
-                        <div class="field">
-                            <label for="cfg-senha-padrao">Nova Senha Padrão (opcional)</label>
+                        <div class="field full">
+                            <label for="cfg-senha-padrao">Senha Padrão das Contas</label>
                             <input type="password" id="cfg-senha-padrao" placeholder="Deixe vazio para manter a atual">
                             <span class="field-hint" id="cfg-senha-hint"></span>
                         </div>
-
-                        <div class="form-section-title">Execução &amp; Navegador</div>
 
                         <div class="field">
                             <label for="cfg-navegador">Navegador</label>
@@ -243,102 +196,93 @@
                         </div>
 
                         <div class="field">
-                            <label for="cfg-paralelo">Contas Simultâneas (Paralelo)</label>
-                            <input type="number" id="cfg-paralelo" min="1" max="8" required>
-                            <span class="field-hint">Recomendado entre 1 e 3.</span>
+                            <label for="cfg-paralelo">Contas Simultâneas</label>
+                            <input type="number" id="cfg-paralelo" min="1" max="4" required>
                         </div>
-
-                        <div class="field">
-                            <label for="cfg-tentativas">Máximo de Tentativas</label>
-                            <input type="number" id="cfg-tentativas" min="1" max="10" required>
-                        </div>
-
-                        <div class="field">
-                            <label for="cfg-timeout">Timeout (ms)</label>
-                            <input type="number" id="cfg-timeout" min="1000" step="1000" required>
-                        </div>
-
-                        <div class="field">
-                            <label class="checkbox-row">
-                                <input type="checkbox" id="cfg-headless">
-                                <span>Executar em modo Headless (invisível) por padrão</span>
-                            </label>
-                        </div>
-
-                        <div class="field">
-                            <label class="checkbox-row">
-                                <input type="checkbox" id="cfg-otimizar-headless">
-                                <span>Otimizar Headless (bloquear imagens/fontes/mídia)</span>
-                            </label>
-                        </div>
-
-                        <div class="form-section-title">Cooldown, Fuso Horário &amp; Limpeza</div>
-
-                        <div class="field">
-                            <label for="cfg-cooldown">Cooldown de Votos (horas)</label>
-                            <input type="number" id="cfg-cooldown" min="1" step="0.5" required>
-                        </div>
-
-                        <div class="field">
-                            <label for="cfg-votos-esp">Votos Esperados por Conta</label>
-                            <input type="number" id="cfg-votos-esp" min="1" max="10" required>
-                        </div>
-
-                        <div class="field">
-                            <label for="cfg-timeout-voto">Tempo Máx. p/ Cooldown do Voto (s)</label>
-                            <input type="number" id="cfg-timeout-voto" min="5" step="5" required>
-                            <span class="field-hint">Aguarda o cooldown aparecer na tela antes de fechar a conta.</span>
-                        </div>
-
-                        <div class="field">
-                            <label for="cfg-espera-voto">Espera Final após Cooldown (s)</label>
-                            <input type="number" id="cfg-espera-voto" min="0" step="1" required>
-                        </div>
-
-                        <div class="field">
-                            <label for="cfg-intervalo-contas">Intervalo entre Contas (s)</label>
-                            <input type="number" id="cfg-intervalo-contas" min="0" step="1" required>
-                            <span class="field-hint">Pausa entre contas para evitar 'Muitas tentativas' no login.</span>
-                        </div>
-
-                        <div class="field">
-                            <label for="cfg-espera-rate-limit">Espera se Bloqueio de Login (s)</label>
-                            <input type="number" id="cfg-espera-rate-limit" min="5" step="5" required>
-                            <span class="field-hint">Padrão 65s quando o site pedir 'Aguarda 1 minuto'.</span>
-                        </div>
-
-                        <div class="field">
-                            <label for="cfg-timezone">Fuso Horário (IANA)</label>
-                            <input type="text" id="cfg-timezone" placeholder="Ex.: America/Sao_Paulo (vazio = local)">
-                        </div>
-
-                        <div class="field">
-                            <label for="cfg-retencao">Retenção de Logs/Screenshots (dias)</label>
-                            <input type="number" id="cfg-retencao" min="0" max="365" required>
-                            <span class="field-hint">Use 0 para não apagar arquivos antigos.</span>
-                        </div>
-
-                        <div class="form-section-title">Notificações Discord</div>
 
                         <div class="field full">
-                            <label for="cfg-webhook">Webhook do Discord (opcional)</label>
+                            <label class="checkbox-row">
+                                <input type="checkbox" id="cfg-headless">
+                                <span>Modo Headless (navegador invisível) por padrão</span>
+                            </label>
+                        </div>
+
+                        <div class="field full">
+                            <label for="cfg-webhook">Webhook Discord (opcional)</label>
                             <input type="text" id="cfg-webhook" placeholder="https://discord.com/api/webhooks/...">
                         </div>
 
                         <div class="field full">
                             <label class="checkbox-row">
                                 <input type="checkbox" id="cfg-notificar-erros">
-                                <span>Notificar no Discord apenas quando houver ERRO ou PARCIAL</span>
+                                <span>Notificar no Discord apenas em caso de erro</span>
                             </label>
                         </div>
                     </div>
 
-                    <div class="form-footer">
-                        <button type="submit" class="btn btn-primary">Salvar Configurações</button>
-                    </div>
-                </form>
-            </div>
-        </section>
+                    <details class="minimal-details">
+                        <summary>Opções avançadas (tempos, fuso horário e site)</summary>
+                        <div class="form-grid" style="margin-top: 12px;">
+                            <div class="field full">
+                                <label for="cfg-url-base">URL Base</label>
+                                <input type="text" id="cfg-url-base" required>
+                            </div>
+                            <div class="field">
+                                <label for="cfg-cooldown">Cooldown de Votos (h)</label>
+                                <input type="number" id="cfg-cooldown" min="1" step="0.5" required>
+                            </div>
+                            <div class="field">
+                                <label for="cfg-votos-esp">Votos Esperados</label>
+                                <input type="number" id="cfg-votos-esp" min="1" max="10" required>
+                            </div>
+                            <div class="field">
+                                <label for="cfg-timeout-voto">Tempo Máx. Cooldown Voto (s)</label>
+                                <input type="number" id="cfg-timeout-voto" min="5" step="5" required>
+                            </div>
+                            <div class="field">
+                                <label for="cfg-espera-voto">Espera Final após Cooldown (s)</label>
+                                <input type="number" id="cfg-espera-voto" min="0" step="1" required>
+                            </div>
+                            <div class="field">
+                                <label for="cfg-intervalo-contas">Intervalo entre Contas (s)</label>
+                                <input type="number" id="cfg-intervalo-contas" min="0" step="1" required>
+                            </div>
+                            <div class="field">
+                                <label for="cfg-espera-rate-limit">Espera Bloqueio Login (s)</label>
+                                <input type="number" id="cfg-espera-rate-limit" min="5" step="5" required>
+                            </div>
+                            <div class="field">
+                                <label for="cfg-tentativas">Máximo de Tentativas</label>
+                                <input type="number" id="cfg-tentativas" min="1" max="10" required>
+                            </div>
+                            <div class="field">
+                                <label for="cfg-timeout">Timeout Página (ms)</label>
+                                <input type="number" id="cfg-timeout" min="1000" step="1000" required>
+                            </div>
+                            <div class="field">
+                                <label for="cfg-timezone">Fuso Horário (IANA)</label>
+                                <input type="text" id="cfg-timezone" placeholder="America/Sao_Paulo">
+                            </div>
+                            <div class="field">
+                                <label for="cfg-retencao">Retenção de Logs (dias)</label>
+                                <input type="number" id="cfg-retencao" min="0" max="365" required>
+                            </div>
+                            <div class="field full">
+                                <label class="checkbox-row">
+                                    <input type="checkbox" id="cfg-otimizar-headless">
+                                    <span>Otimizar Headless (bloquear imagens/fontes/mídia)</span>
+                                </label>
+                            </div>
+                        </div>
+                        <p class="field-hint" id="config-path-label" style="margin: 10px 0 0;"></p>
+                    </details>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn" data-close-modal="modal-settings">Cancelar</button>
+                    <button type="submit" class="btn btn-gold">Salvar</button>
+                </div>
+            </form>
+        </div>
     </div>
 
     <!-- MODAL: NOVA CONTA -->
@@ -348,7 +292,7 @@
                 <h2 id="modal-add-title">Nova Conta</h2>
                 <button class="btn btn-ghost btn-sm" data-close-modal="modal-add-account">Fechar</button>
             </div>
-            <form id="form-add-account">
+            <form id="form-add-account" style="display: contents;">
                 <div class="modal-body stack-gap">
                     <div class="field">
                         <label for="add-usuario">Nome de Usuário</label>
@@ -365,7 +309,7 @@
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn" data-close-modal="modal-add-account">Cancelar</button>
-                    <button type="submit" class="btn btn-primary">Adicionar Conta</button>
+                    <button type="submit" class="btn btn-gold">Adicionar</button>
                 </div>
             </form>
         </div>
@@ -375,10 +319,10 @@
     <div class="modal-backdrop" id="modal-batch-account" role="dialog" aria-modal="true" aria-labelledby="modal-batch-title">
         <div class="modal">
             <div class="modal-header">
-                <h2 id="modal-batch-title">Adicionar Contas em Lote</h2>
+                <h2 id="modal-batch-title">Adicionar em Lote</h2>
                 <button class="btn btn-ghost btn-sm" data-close-modal="modal-batch-account">Fechar</button>
             </div>
-            <form id="form-batch-account">
+            <form id="form-batch-account" style="display: contents;">
                 <div class="modal-body stack-gap">
                     <div class="field">
                         <label for="batch-prefixo">Prefixo</label>
@@ -386,30 +330,30 @@
                     </div>
                     <div class="form-grid">
                         <div class="field">
-                            <label for="batch-inicio">De (número)</label>
+                            <label for="batch-inicio">De</label>
                             <input type="number" id="batch-inicio" min="1" value="1" required>
                         </div>
                         <div class="field">
-                            <label for="batch-fim">Até (número)</label>
+                            <label for="batch-fim">Até</label>
                             <input type="number" id="batch-fim" min="1" value="5" required>
                         </div>
                     </div>
                     <label class="checkbox-row">
                         <input type="checkbox" id="batch-incluir-base">
-                        <span>Incluir também a conta base sem número (ex.: jogador)</span>
+                        <span>Incluir conta base sem número</span>
                     </label>
                     <label class="checkbox-row">
                         <input type="checkbox" id="batch-usar-padrao" checked>
                         <span>Usar a senha padrão configurada</span>
                     </label>
                     <div class="field" id="batch-senha-wrap" style="display: none;">
-                        <label for="batch-senha">Senha para este lote</label>
+                        <label for="batch-senha">Senha do lote</label>
                         <input type="password" id="batch-senha" autocomplete="new-password">
                     </div>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn" data-close-modal="modal-batch-account">Cancelar</button>
-                    <button type="submit" class="btn btn-primary">Adicionar Lote</button>
+                    <button type="submit" class="btn btn-gold">Adicionar Lote</button>
                 </div>
             </form>
         </div>
@@ -422,7 +366,7 @@
                 <h2 id="modal-edit-title">Editar Conta</h2>
                 <button class="btn btn-ghost btn-sm" data-close-modal="modal-edit-account">Fechar</button>
             </div>
-            <form id="form-edit-account">
+            <form id="form-edit-account" style="display: contents;">
                 <input type="hidden" id="edit-usuario">
                 <div class="modal-body stack-gap">
                     <div class="field">
@@ -440,24 +384,24 @@
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn" data-close-modal="modal-edit-account">Cancelar</button>
-                    <button type="submit" class="btn btn-primary">Salvar Alterações</button>
+                    <button type="submit" class="btn btn-gold">Salvar</button>
                 </div>
             </form>
         </div>
     </div>
 
-    <!-- MODAL: EXECUTAR AGORA -->
+    <!-- MODAL: EXECUTAR -->
     <div class="modal-backdrop" id="modal-run" role="dialog" aria-modal="true" aria-labelledby="modal-run-title">
         <div class="modal">
             <div class="modal-header">
                 <h2 id="modal-run-title">Executar AureumVoter</h2>
                 <button class="btn btn-ghost btn-sm" data-close-modal="modal-run">Fechar</button>
             </div>
-            <form id="form-run">
+            <form id="form-run" style="display: contents;">
                 <div class="modal-body stack-gap">
-                    <p class="panel-desc" id="run-scope-desc" style="margin: 0;"></p>
+                    <p class="card-sub" id="run-scope-desc" style="margin: 0;"></p>
                     <div class="field">
-                        <label for="run-modo">O que executar</label>
+                        <label for="run-modo">Tarefa</label>
                         <select id="run-modo">
                             <option value="tudo">Roleta Diária + Votação</option>
                             <option value="roleta">Somente Roleta Diária</option>
@@ -466,16 +410,16 @@
                     </div>
                     <label class="checkbox-row">
                         <input type="checkbox" id="run-headless">
-                        <span>Executar em modo Headless (navegador invisível)</span>
+                        <span>Navegador invisível (Headless)</span>
                     </label>
                     <label class="checkbox-row">
                         <input type="checkbox" id="run-forcar">
-                        <span>Forçar execução (ignorar histórico/cooldown salvo)</span>
+                        <span>Forçar (ignorar cooldown salvo)</span>
                     </label>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn" data-close-modal="modal-run">Cancelar</button>
-                    <button type="submit" class="btn btn-primary">Iniciar Execução</button>
+                    <button type="submit" class="btn btn-gold">Iniciar</button>
                 </div>
             </form>
         </div>

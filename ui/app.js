@@ -66,7 +66,7 @@
         $$(".tab-panel").forEach((panel) => {
             panel.classList.toggle("active", panel.id === `tab-${tabName}`);
         });
-        if (tabName === "logs") {
+        if (tabName === "console") {
             loadScreenshots();
         }
         if (tabName === "agendamento") {
@@ -88,43 +88,36 @@
         const data = state.data;
         if (!data) return;
 
-        $("#header-clock").textContent = `Atualizado em ${data.agora}`;
+        $("#header-clock").textContent = data.agora;
+        $("#btn-shutdown").classList.toggle("hidden", Boolean(data.modo_janela));
 
         const running = data.execucao.executando;
         const indicator = $("#run-indicator");
         indicator.classList.toggle("running", running);
-        $("#run-indicator-text").textContent = running
-            ? "Executando..."
-            : data.execucao.ultima_execucao
-              ? `Última: ${data.execucao.ultima_execucao}`
-              : "Pronto";
+        $("#run-indicator-text").textContent = running ? "Executando..." : "Pronto";
         $("#btn-open-run").disabled = running;
 
         const banner = $("#setup-banner");
         const contasSemSenha = data.contas.filter((c) => !c.pausada && !c.tem_senha);
         if (!data.config_existe) {
             banner.textContent =
-                "Primeira execução: adicione suas contas e defina a senha padrão em Configurações para criar o config.json automaticamente.";
+                "Primeira execução: adicione suas contas e defina a senha padrão em Configurações (⚙).";
             banner.classList.remove("hidden");
         } else if (contasSemSenha.length > 0) {
-            banner.textContent = `Atenção: ${contasSemSenha.length} conta(s) ativa(s) sem senha definida. Defina uma senha padrão em Configurações ou edite a conta.`;
+            banner.textContent = `${contasSemSenha.length} conta(s) ativa(s) sem senha definida. Defina uma senha padrão em Configurações (⚙) ou edite a conta.`;
             banner.classList.remove("hidden");
         } else {
             banner.classList.add("hidden");
         }
 
         const ativas = data.contas.filter((c) => !c.pausada);
-        const pausadas = data.contas.length - ativas.length;
         const roletasFeitas = ativas.filter((c) => c.roleta_feita).length;
         const votosDisp = ativas.filter((c) => c.votos_disponivel).length;
 
         $("#stat-total").textContent = String(ativas.length);
-        $("#stat-paused-meta").textContent =
-            pausadas === 1 ? "1 pausada" : `${pausadas} pausadas`;
         $("#stat-roleta").textContent = `${roletasFeitas}/${ativas.length}`;
         $("#stat-votos").textContent = String(votosDisp);
 
-        // Keep selection valid
         const validUsers = new Set(data.contas.map((c) => c.usuario));
         for (const u of Array.from(state.selected)) {
             if (!validUsers.has(u)) state.selected.delete(u);
@@ -149,12 +142,12 @@
                 data.contas.length === 0
                     ? `<div class="empty-state">
                            <h3>Nenhuma conta cadastrada</h3>
-                           <p>Cadastre suas contas uma única vez e ative o agendamento de 12h em 12h.</p>
-                           <button class="btn btn-primary" id="btn-empty-add">+ Cadastrar primeira conta</button>
+                           <p>Cadastre suas contas uma única vez e ative o agendamento de 12h.</p>
+                           <button class="btn btn-gold" id="btn-empty-add">+ Nova Conta</button>
                        </div>`
                     : `<div class="empty-state">
                            <h3>Nenhum resultado</h3>
-                           <p>Nenhuma conta corresponde ao filtro "${escapeHtml(filtro)}".</p>
+                           <p>Nenhuma conta encontrada para "${escapeHtml(filtro)}".</p>
                        </div>`;
             tbody.innerHTML = `<tr><td colspan="6">${msg}</td></tr>`;
             const emptyBtn = $("#btn-empty-add");
@@ -168,21 +161,21 @@
         tbody.innerHTML = contas
             .map((c) => {
                 const checked = state.selected.has(c.usuario) ? "checked" : "";
-                const roletaBadge = c.pausada
-                    ? '<span class="badge badge-muted">Pausada</span>'
+                const roletaPill = c.pausada
+                    ? '<span class="pill pill-muted">Pausada</span>'
                     : c.roleta_feita
-                      ? '<span class="badge badge-ok">Feita</span>'
-                      : '<span class="badge badge-err">Pendente</span>';
-                const votosBadge = c.pausada
-                    ? '<span class="badge badge-muted">Pausada</span>'
+                      ? '<span class="pill pill-ok">Feita</span>'
+                      : '<span class="pill pill-err">Pendente</span>';
+                const votosPill = c.pausada
+                    ? '<span class="pill pill-muted">Pausada</span>'
                     : c.votos_disponivel
-                      ? '<span class="badge badge-ok">Disponível</span>'
-                      : `<span class="badge badge-warn">${escapeHtml(c.votos_texto)}</span>`;
+                      ? '<span class="pill pill-ok">Disponível</span>'
+                      : `<span class="pill pill-warn">${escapeHtml(c.votos_texto)}</span>`;
                 const senhaSub = !c.tem_senha
-                    ? "Sem senha definida"
+                    ? "Sem senha"
                     : c.usa_senha_padrao
                       ? "Senha padrão"
-                      : "Senha individual";
+                      : "Senha própria";
 
                 return `
                     <tr class="${c.pausada ? "row-paused" : ""}">
@@ -193,8 +186,8 @@
                             <span class="account-name">${escapeHtml(c.usuario)}</span>
                             <span class="account-sub">${escapeHtml(senhaSub)}</span>
                         </td>
-                        <td>${roletaBadge}</td>
-                        <td>${votosBadge}</td>
+                        <td>${roletaPill}</td>
+                        <td>${votosPill}</td>
                         <td>${escapeHtml(c.ultima_conclusao)}</td>
                         <td>
                             <div class="row-actions">
@@ -228,7 +221,8 @@
     function updateSelectedButton() {
         const count = state.selected.size;
         const btn = $("#btn-run-selected");
-        btn.textContent = `Executar Selecionadas (${count})`;
+        btn.classList.toggle("hidden", count === 0);
+        btn.textContent = `Rodar selecionadas (${count})`;
         btn.disabled = count === 0 || (state.data && state.data.execucao.executando);
         const allChecks = $$(".row-check");
         $("#select-all-accounts").checked =
@@ -266,7 +260,7 @@
                 showToast(err.message, "err");
             }
         } else if (action === "delete") {
-            if (!window.confirm(`Excluir a conta "${user}" da configuração?`)) return;
+            if (!window.confirm(`Excluir a conta "${user}"?`)) return;
             try {
                 await api(`/api/accounts/${encodeURIComponent(user)}`, {
                     method: "DELETE",
@@ -287,8 +281,8 @@
         $("#run-forcar").checked = false;
         $("#run-modo").value = "tudo";
         $("#run-scope-desc").textContent = targetAccounts
-            ? `Contas selecionadas (${targetAccounts.length}): ${targetAccounts.join(", ")}`
-            : "Todas as contas ativas configuradas.";
+            ? `Selecionadas (${targetAccounts.length}): ${targetAccounts.join(", ")}`
+            : "Todas as contas ativas.";
         openModal("modal-run");
     }
 
@@ -296,15 +290,15 @@
         const cfg = state.data?.config;
         if (!cfg) return;
 
-        $("#config-path-label").textContent = state.data.config_path;
+        $("#config-path-label").textContent = `Arquivo: ${state.data.config_path}`;
         $("#cfg-url-base").value = cfg.url_base || "";
         $("#cfg-senha-padrao").value = "";
         $("#cfg-senha-padrao").disabled = Boolean(cfg.senha_por_env);
         $("#cfg-senha-hint").textContent = cfg.senha_por_env
-            ? "Definida pela variável de ambiente AUREUM_SENHA."
+            ? "Definida via variável AUREUM_SENHA."
             : cfg.tem_senha_padrao
-              ? "Uma senha padrão já está salva. Preencha apenas se quiser trocar."
-              : "Nenhuma senha padrão definida ainda.";
+              ? "Senha padrão salva. Preencha só para alterar."
+              : "Nenhuma senha padrão definida.";
 
         $("#cfg-navegador").value = cfg.navegador || "auto";
         $("#cfg-paralelo").value = cfg.paralelo ?? 1;
@@ -335,32 +329,27 @@
 
         const badge = $("#sched-status-badge");
         if (!s.suportado_nativo) {
-            badge.className = "badge badge-warn";
+            badge.className = "pill pill-warn";
             badge.textContent = `Manual (${s.sistema})`;
             $("#sched-platform-note").textContent =
-                `Agendamento nativo é para Windows. No ${s.sistema}, adicione esta linha ao crontab:`;
-            $("#sched-cmd-label").textContent = "Linha pronta para crontab (12h em 12h)";
+                `Agendamento nativo é para Windows. No ${s.sistema}, adicione ao crontab:`;
             $("#sched-cmd-text").textContent = s.cron_exemplo;
             $("#btn-save-schedule").disabled = true;
             $("#btn-delete-schedule").disabled = true;
             $("#stat-schedule").textContent = "Cron";
-            $("#stat-schedule-meta").textContent = `configurar no ${s.sistema}`;
         } else {
-            $("#sched-platform-note").textContent = "Agendador de Tarefas do Windows (schtasks)";
-            $("#sched-cmd-label").textContent = "Comando agendado";
+            $("#sched-platform-note").textContent = "Agendador de Tarefas do Windows (XML 1.2)";
             $("#sched-cmd-text").textContent = s.comando;
             $("#btn-save-schedule").disabled = false;
             $("#btn-delete-schedule").disabled = !s.ativo;
             if (s.ativo) {
-                badge.className = "badge badge-ok";
+                badge.className = "pill pill-ok";
                 badge.textContent = "Ativo";
                 $("#stat-schedule").textContent = s.horarios.join(" / ");
-                $("#stat-schedule-meta").textContent = "agendado todo dia";
             } else {
-                badge.className = "badge badge-muted";
-                badge.textContent = "Desativado";
+                badge.className = "pill pill-muted";
+                badge.textContent = "Inativo";
                 $("#stat-schedule").textContent = "Inativo";
-                $("#stat-schedule-meta").textContent = "clique em Agendamento 12h";
             }
         }
 
@@ -387,7 +376,7 @@
             state.data = await api("/api/state");
             renderState();
         } catch (err) {
-            showToast(`Erro ao carregar estado: ${err.message}`, "err");
+            showToast(err.message, "err");
         }
     }
 
@@ -396,7 +385,7 @@
             state.schedule = await api("/api/schedule");
             renderSchedule();
         } catch (err) {
-            showToast(`Erro ao consultar agendamento: ${err.message}`, "err");
+            showToast(err.message, "err");
         }
     }
 
@@ -406,12 +395,12 @@
             const consoleEl = $("#log-console");
             consoleEl.innerHTML = "";
             if (!res.logs || res.logs.length === 0) {
-                appendLogLine("Nenhum log registrado ainda hoje.", "INFO");
+                appendLogLine("Console pronto. Os logs de execução aparecerão aqui.", "INFO");
             } else {
                 res.logs.forEach((item) => appendLogLine(item.linha, item.nivel));
             }
         } catch (err) {
-            showToast(`Erro ao carregar logs: ${err.message}`, "err");
+            showToast(err.message, "err");
         }
     }
 
@@ -420,20 +409,19 @@
             const res = await api("/api/screenshots");
             const container = $("#screenshots-container");
             const shots = res.screenshots || [];
+            $("#shots-summary").textContent = `Screenshots de erro (${shots.length})`;
             if (shots.length === 0) {
-                container.innerHTML = `<div class="empty-state" style="padding: 24px 12px;">
-                    <p style="margin: 0;">Nenhuma screenshot de erro encontrada.</p>
-                </div>`;
+                container.innerHTML = `<p class="card-sub" style="margin-top: 10px;">Nenhuma screenshot de erro encontrada.</p>`;
                 return;
             }
-            container.innerHTML = `<div class="screenshots-grid">${shots
+            container.innerHTML = `<div class="shots-strip">${shots
                 .map(
                     (s) => `
                 <button class="shot-card" data-shot="${escapeHtml(s.nome)}">
                     <img src="/api/screenshots/${encodeURIComponent(s.nome)}" alt="${escapeHtml(s.nome)}" loading="lazy">
                     <div class="shot-meta">
                         <div class="shot-name">${escapeHtml(s.nome)}</div>
-                        <div class="shot-date">${escapeHtml(s.modificado_em)} · ${s.tamanho_kb} KB</div>
+                        <div class="shot-date">${escapeHtml(s.modificado_em)}</div>
                     </div>
                 </button>`
                 )
@@ -448,7 +436,7 @@
                 });
             });
         } catch (err) {
-            showToast(`Erro ao listar screenshots: ${err.message}`, "err");
+            showToast(err.message, "err");
         }
     }
 
@@ -480,6 +468,11 @@
             backdrop.addEventListener("click", (e) => {
                 if (e.target === backdrop) backdrop.classList.remove("open");
             });
+        });
+
+        $("#btn-open-settings").addEventListener("click", () => {
+            populateSettingsForm();
+            openModal("modal-settings");
         });
 
         $("#account-search").addEventListener("input", renderAccountsTable);
@@ -519,7 +512,7 @@
                     }),
                 });
                 closeModal("modal-add-account");
-                showToast("Conta adicionada com sucesso.");
+                showToast("Conta adicionada.");
                 await loadState();
             } catch (err) {
                 showToast(err.message, "err");
@@ -604,8 +597,8 @@
                     }),
                 });
                 closeModal("modal-run");
-                showToast(`Execução iniciada para ${res.total_contas} conta(s).`);
-                switchTab("logs");
+                showToast(`Execução iniciada (${res.total_contas} conta(s)).`);
+                switchTab("console");
                 await loadState();
             } catch (err) {
                 showToast(err.message, "err");
@@ -632,7 +625,7 @@
         });
 
         $("#btn-delete-schedule").addEventListener("click", async () => {
-            if (!window.confirm("Desativar o agendamento automático de 12h em 12h?")) return;
+            if (!window.confirm("Desativar o agendamento automático de 12h?")) return;
             try {
                 state.schedule = await api("/api/schedule", { method: "DELETE" });
                 renderSchedule();
@@ -648,15 +641,13 @@
                 await navigator.clipboard.writeText(text);
                 showToast("Comando copiado.");
             } catch (_) {
-                showToast("Selecione e copie o comando manualmente.", "err");
+                showToast("Selecione e copie manualmente.", "err");
             }
         });
 
         $("#btn-clear-logs").addEventListener("click", () => {
             $("#log-console").innerHTML = "";
         });
-
-        $("#btn-refresh-shots").addEventListener("click", loadScreenshots);
 
         $("#settings-form").addEventListener("submit", async (e) => {
             e.preventDefault();
@@ -689,6 +680,7 @@
                     method: "PUT",
                     body: JSON.stringify(payload),
                 });
+                closeModal("modal-settings");
                 showToast("Configurações salvas.");
                 await loadState();
             } catch (err) {
@@ -700,9 +692,9 @@
             if (!window.confirm("Encerrar o painel local do AureumVoter?")) return;
             try {
                 await api("/api/shutdown", { method: "POST" });
-                document.body.innerHTML = `<div class="app-shell"><div class="panel"><div class="empty-state">
+                document.body.innerHTML = `<div class="app-shell"><div class="card card-narrow"><div class="empty-state">
                     <h3>Painel encerrado</h3>
-                    <p>Você já pode fechar esta aba. O agendamento de 12h em 12h continua funcionando normalmente.</p>
+                    <p>Você já pode fechar esta aba. O agendamento de 12h continua ativo.</p>
                 </div></div></div>`;
             } catch (err) {
                 showToast(err.message, "err");

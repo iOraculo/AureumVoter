@@ -346,6 +346,7 @@ class PainelApp:
         self._ultimo_codigo: int | None = None
         self._run_thread: threading.Thread | None = None
         self._server: ThreadingHTTPServer | None = None
+        self.modo_janela: bool = False
 
         self._logs: deque[dict[str, str]] = deque(maxlen=400)
         self._subscribers: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
@@ -517,6 +518,7 @@ class PainelApp:
             return {
                 "config_existe": self.config_path.exists(),
                 "config_path": str(self.config_path),
+                "modo_janela": self.modo_janela,
                 "agora": agora.strftime("%d/%m/%Y %H:%M:%S"),
                 "contas": contas_view,
                 "config": config_segura,
@@ -962,17 +964,64 @@ def _criar_handler(app: PainelApp) -> type[BaseHTTPRequestHandler]:
     return AureumHandler
 
 
+class _QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """Servidor HTTP que ignora desconexões normais do navegador (ex.: WinError 10053/10054)."""
+
+    daemon_threads = True
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        _, exc_value, _ = sys.exc_info()
+        if isinstance(
+            exc_value, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)
+        ):
+            return
+        if isinstance(exc_value, OSError) and getattr(exc_value, "winerror", None) in (
+            10053,
+            10054,
+        ):
+            return
+        super().handle_error(request, client_address)
+
+
 def criar_servidor(
     app: PainelApp, host: str = "127.0.0.1", porta: int = 8765
 ) -> ThreadingHTTPServer:
     handler = _criar_handler(app)
     try:
-        server = ThreadingHTTPServer((host, porta), handler)
+        server = _QuietThreadingHTTPServer((host, porta), handler)
     except OSError:
-        server = ThreadingHTTPServer((host, 0), handler)
+        server = _QuietThreadingHTTPServer((host, 0), handler)
     server.daemon_threads = True
     app._server = server
     return server
+
+
+def _tentar_janela_nativa(url: str, app: PainelApp, server: ThreadingHTTPServer) -> bool:
+    try:
+        import webview  # type: ignore[import-not-found]
+    except Exception:
+        return False
+
+    app.modo_janela = True
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    try:
+        webview.create_window(
+            "AureumVoter",
+            url,
+            width=1020,
+            height=720,
+            min_size=(780, 520),
+            background_color="#0b0906",
+        )
+        webview.start()
+        return True
+    except Exception:
+        app.modo_janela = False
+        return False
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def iniciar_painel(
@@ -980,13 +1029,25 @@ def iniciar_painel(
     status_path: Path = bot.DEFAULT_STATUS_PATH,
     porta: int = 8765,
     abrir_navegador: bool = True,
+    usar_janela_nativa: bool = True,
 ) -> None:
     app = PainelApp(config_path=config_path, status_path=status_path)
     server = criar_servidor(app, host="127.0.0.1", porta=porta)
     porta_real = server.server_address[1]
     url = f"http://127.0.0.1:{porta_real}"
-    print(f"AureumVoter — Painel local ativo em: {url}")
-    print("Feche pelo botão 'Encerrar Painel' na página ou pressione Ctrl+C.")
+    app.publicar_log(f"AureumVoter pronto ({url}).", "INFO")
+
+    if abrir_navegador and usar_janela_nativa and platform.system() == "Windows":
+        if _tentar_janela_nativa(url, app, server):
+            return
+        # Caso pywebview falhe depois de encerrar o servidor, recria para o fallback no navegador
+        server = criar_servidor(app, host="127.0.0.1", porta=porta)
+        porta_real = server.server_address[1]
+        url = f"http://127.0.0.1:{porta_real}"
+
+    if sys.stdout is not None:
+        print(f"AureumVoter — Painel local ativo em: {url}")
+        print("Feche pelo botão 'Encerrar' na página ou pressione Ctrl+C.")
 
     if abrir_navegador:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
@@ -994,7 +1055,8 @@ def iniciar_painel(
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nPainel encerrado.")
+        if sys.stdout is not None:
+            print("\nPainel encerrado.")
     finally:
         server.server_close()
 
@@ -1005,6 +1067,11 @@ def main() -> None:
     parser.add_argument("--status-file", type=str, help="Caminho para status_contas.json.")
     parser.add_argument("--porta", type=int, default=8765, help="Porta local (padrão: 8765).")
     parser.add_argument("--no-browser", action="store_true", help="Não abre o navegador.")
+    parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="Força abertura no navegador em vez de janela nativa.",
+    )
     args = parser.parse_args()
 
     iniciar_painel(
@@ -1012,6 +1079,7 @@ def main() -> None:
         status_path=Path(args.status_file).resolve() if args.status_file else bot.DEFAULT_STATUS_PATH,
         porta=args.porta,
         abrir_navegador=not args.no_browser,
+        usar_janela_nativa=not args.browser,
     )
 
 

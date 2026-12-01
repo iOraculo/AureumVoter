@@ -206,6 +206,14 @@ class TestWebUI(unittest.TestCase):
             urllib.request.urlopen(req, timeout=5)
         self.assertEqual(ctx.exception.code, 400)
 
+    def test_servidor_ignora_connection_aborted(self) -> None:
+        with patch("sys.stderr") as stderr_mock:
+            try:
+                raise ConnectionAbortedError(10053, "aborted by host")
+            except ConnectionAbortedError:
+                self.server.handle_error(None, ("127.0.0.1", 12345))
+            stderr_mock.write.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

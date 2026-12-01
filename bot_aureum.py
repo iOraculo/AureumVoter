@@ -125,13 +125,13 @@ def configurar_logger() -> logging.Logger:
         "%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
     )
 
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setFormatter(fmt_console)
+    if sys.stdout is not None:
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setFormatter(fmt_console)
+        logger.addHandler(console_handler)
 
     file_handler = logging.FileHandler(log_path, encoding="utf-8")
     file_handler.setFormatter(fmt_file)
-
-    logger.addHandler(console_handler)
     logger.addHandler(file_handler)
     return logger
 
@@ -1412,7 +1412,7 @@ def criar_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    if hasattr(sys.stdout, "reconfigure"):
+    if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
         try:
             sys.stdout.reconfigure(encoding="utf-8")
         except Exception:
@@ -1443,10 +1443,12 @@ def main() -> None:
     try:
         codigo = asyncio.run(executar_rotina(args))
     except KeyboardInterrupt:
-        print("\n[ENCERRADO] Execução interrompida pelo usuário.")
+        if sys.stdout is not None:
+            print("\n[ENCERRADO] Execução interrompida pelo usuário.")
         codigo = 0
     except Exception as erro:
-        print(f"\n[ERRO CRÍTICO] {erro}")
+        if sys.stdout is not None:
+            print(f"\n[ERRO CRÍTICO] {erro}")
         codigo = 1
 
     if (
