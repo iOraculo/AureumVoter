@@ -35,7 +35,10 @@ CAMPOS_CONFIG_EDITAVEIS = (
     "otimizar_headless",
     "navegador",
     "timeout_ms",
+    "timeout_confirmacao_voto_s",
     "espera_confirmacao_voto_s",
+    "intervalo_entre_contas_s",
+    "espera_rate_limit_s",
     "timezone",
     "retencao_dias",
     "notificar_apenas_erros",
@@ -546,8 +549,20 @@ class PainelApp:
                 cfg_bruto["navegador"] = nav
             if "timeout_ms" in payload:
                 cfg_bruto["timeout_ms"] = int(payload["timeout_ms"])
+            if "timeout_confirmacao_voto_s" in payload:
+                cfg_bruto["timeout_confirmacao_voto_s"] = float(
+                    payload["timeout_confirmacao_voto_s"]
+                )
             if "espera_confirmacao_voto_s" in payload:
-                cfg_bruto["espera_confirmacao_voto_s"] = float(payload["espera_confirmacao_voto_s"])
+                cfg_bruto["espera_confirmacao_voto_s"] = float(
+                    payload["espera_confirmacao_voto_s"]
+                )
+            if "intervalo_entre_contas_s" in payload:
+                cfg_bruto["intervalo_entre_contas_s"] = float(
+                    payload["intervalo_entre_contas_s"]
+                )
+            if "espera_rate_limit_s" in payload:
+                cfg_bruto["espera_rate_limit_s"] = float(payload["espera_rate_limit_s"])
             if "timezone" in payload:
                 cfg_bruto["timezone"] = str(payload["timezone"]).strip()
             if "retencao_dias" in payload:

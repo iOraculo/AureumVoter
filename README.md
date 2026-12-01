@@ -58,7 +58,10 @@ cp config.example.json config.json
 - `otimizar_headless`: quando `true` em modo headless, bloqueia imagens, fontes e mídia para economizar RAM e banda (padrão: `true`).
 - `navegador`: `auto` (tenta Edge -> Chrome -> Chromium), `msedge`, `chrome` ou `chromium`.
 - `timeout_ms`: timeout padrão das ações no navegador em milissegundos (padrão: `15000`).
-- `espera_confirmacao_voto_s`: espera adicional em segundos antes de validar os cooldowns (padrão: `8`).
+- `timeout_confirmacao_voto_s`: tempo máximo em segundos aguardando todos os votos exibirem `AGUARDANDO COOLDOWN` antes de fechar a conta (padrão: `60`).
+- `espera_confirmacao_voto_s`: pausa final em segundos após os cooldowns aparecerem na tela (padrão: `4`).
+- `intervalo_entre_contas_s`: pausa em segundos entre contas consecutivas para evitar limite de tentativas no login (padrão: `8`).
+- `espera_rate_limit_s`: espera em segundos quando o site exibir `Muitas tentativas. Aguarda 1 minuto.` (padrão: `65`).
 - `timezone`: fuso horário IANA para cálculo da roleta diária e cooldowns (ex.: `America/Sao_Paulo`; vazio usa o horário local).
 - `retencao_dias`: remove automaticamente logs e screenshots mais antigos que X dias (`0` desativa; padrão: `14`).
 - `webhook_discord`: URL de webhook do Discord para envio do resumo final (também aceita a variável de ambiente `AUREUM_WEBHOOK_DISCORD`).

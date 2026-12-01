@@ -33,6 +33,10 @@ DEFAULT_STATUS_PATH = BASE_DIR / "status_contas.json"
 LOGS_DIR = BASE_DIR / "logs"
 SCREENSHOTS_DIR = BASE_DIR / "screenshots"
 PADRAO_VOTAR = re.compile(r"votar\s+agora", re.IGNORECASE)
+PADRAO_RATE_LIMIT = re.compile(
+    r"muitas\s+tentativas|too\s+many\s+(attempts|requests)", re.IGNORECASE
+)
+PADRAO_MINUTOS = re.compile(r"aguard[ae]\s+(\d+)\s*minuto", re.IGNORECASE)
 SENHAS_PLACEHOLDER = {"SUA_SENHA_AQUI", "SENHA_ESPECIFICA"}
 RECURSOS_BLOQUEADOS_HEADLESS = {"image", "media", "font"}
 
@@ -51,7 +55,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "otimizar_headless": True,
     "navegador": "auto",
     "timeout_ms": 15000,
-    "espera_confirmacao_voto_s": 8,
+    "timeout_confirmacao_voto_s": 60,
+    "espera_confirmacao_voto_s": 4,
+    "intervalo_entre_contas_s": 8,
+    "espera_rate_limit_s": 65,
     "timezone": "",
     "retencao_dias": 14,
     "webhook_discord": "",
@@ -210,6 +217,12 @@ def validar_config(
         raise ValueError("'timeout_ms' deve ser de pelo menos 1000 ms.")
     if float(config["espera_confirmacao_voto_s"]) < 0:
         raise ValueError("'espera_confirmacao_voto_s' não pode ser negativo.")
+    if float(config.get("timeout_confirmacao_voto_s", 60)) < 5:
+        raise ValueError("'timeout_confirmacao_voto_s' deve ser de pelo menos 5 segundos.")
+    if float(config.get("intervalo_entre_contas_s", 8)) < 0:
+        raise ValueError("'intervalo_entre_contas_s' não pode ser negativo.")
+    if float(config.get("espera_rate_limit_s", 65)) < 5:
+        raise ValueError("'espera_rate_limit_s' deve ser de pelo menos 5 segundos.")
     if int(config.get("retencao_dias", 14)) < 0:
         raise ValueError("'retencao_dias' não pode ser negativo.")
 
@@ -440,45 +453,129 @@ async def fechar_abas_extras(context: BrowserContext, pagina_principal: Page) ->
                 pass
 
 
+class ControleRateLimit:
+    """Coordena pausas globais quando o site retorna 'Muitas tentativas' no login."""
+
+    def __init__(self) -> None:
+        self._bloqueado_ate: float = 0.0
+        self._lock = asyncio.Lock()
+
+    async def aguardar_se_necessario(self, usuario: str, logger: logging.Logger) -> None:
+        avisou = False
+        while True:
+            async with self._lock:
+                restante = self._bloqueado_ate - time.monotonic()
+            if restante <= 0:
+                return
+            if not avisou:
+                logger.info(
+                    "[%s] Aguardando %.0fs de pausa global após limite de tentativas do site...",
+                    usuario,
+                    restante,
+                )
+                avisou = True
+            await asyncio.sleep(min(restante, 2.0))
+
+    async def registrar_bloqueio(self, segundos: float) -> None:
+        async with self._lock:
+            novo_ate = time.monotonic() + segundos
+            if novo_ate > self._bloqueado_ate:
+                self._bloqueado_ate = novo_ate
+
+
 async def fazer_login(
-    page: Page, conta: ContaConfig, config: dict[str, Any], logger: logging.Logger
+    page: Page,
+    conta: ContaConfig,
+    config: dict[str, Any],
+    logger: logging.Logger,
+    rate_limiter: ControleRateLimit | None = None,
 ) -> None:
     timeout_ms = int(config["timeout_ms"])
-    await page.goto(config["url_base"], wait_until="domcontentloaded", timeout=timeout_ms)
+    espera_rate_limit = float(config.get("espera_rate_limit_s", 65))
+    max_retentativas_rl = 2
 
-    alvo_inicial = page.locator(
-        "input[type='password'], a:has-text('Entrar'), button:has-text('Entrar')"
-    ).first
-    await alvo_inicial.wait_for(state="visible", timeout=timeout_ms)
+    for tentativa_rl in range(max_retentativas_rl + 1):
+        if rate_limiter is not None:
+            await rate_limiter.aguardar_se_necessario(conta.usuario, logger)
 
-    campo_senha = page.locator("input[type='password']").first
-    if not await campo_senha.is_visible():
-        botao_topo = page.locator("a:has-text('Entrar'), button:has-text('Entrar')").first
-        await botao_topo.wait_for(state="visible", timeout=timeout_ms)
-        await botao_topo.click()
-        await campo_senha.wait_for(state="visible", timeout=timeout_ms)
+        if tentativa_rl == 0:
+            await page.goto(
+                config["url_base"], wait_until="domcontentloaded", timeout=timeout_ms
+            )
 
-    campo_usuario = page.locator("input[type='text'], input:not([type])").first
-    await campo_usuario.wait_for(state="visible", timeout=timeout_ms)
-    await campo_usuario.fill(conta.usuario)
-    await campo_senha.fill(conta.senha)
+        alvo_inicial = page.locator(
+            "input[type='password'], a:has-text('Entrar'), button:has-text('Entrar')"
+        ).first
+        await alvo_inicial.wait_for(state="visible", timeout=timeout_ms)
 
-    botao_entrar = page.locator("button[type='submit'], button:has-text('ENTRAR')").last
-    await botao_entrar.click()
+        campo_senha = page.locator("input[type='password']").first
+        if not await campo_senha.is_visible():
+            botao_topo = page.locator("a:has-text('Entrar'), button:has-text('Entrar')").first
+            await botao_topo.wait_for(state="visible", timeout=timeout_ms)
+            await botao_topo.click()
+            await campo_senha.wait_for(state="visible", timeout=timeout_ms)
 
-    try:
-        await campo_senha.wait_for(state="hidden", timeout=timeout_ms)
-    except PlaywrightTimeoutError as exc:
+        campo_usuario = page.locator("input[type='text'], input:not([type])").first
+        await campo_usuario.wait_for(state="visible", timeout=timeout_ms)
+        await campo_usuario.fill(conta.usuario)
+        await campo_senha.fill(conta.senha)
+        await asyncio.sleep(0.6)
+
+        botao_entrar = page.locator("button[type='submit'], button:has-text('ENTRAR')").last
+        await botao_entrar.click()
+
+        limite = time.monotonic() + (timeout_ms / 1000.0)
+        rate_limited = False
+        logado = False
+
+        while time.monotonic() < limite:
+            if not await campo_senha.is_visible():
+                logado = True
+                break
+
+            try:
+                texto_tela = await page.inner_text("body")
+            except Exception:
+                texto_tela = ""
+
+            if PADRAO_RATE_LIMIT.search(texto_tela):
+                match_min = PADRAO_MINUTOS.search(texto_tela)
+                espera_s = espera_rate_limit
+                if match_min:
+                    espera_s = max(espera_s, int(match_min.group(1)) * 60 + 5)
+
+                if tentativa_rl >= max_retentativas_rl:
+                    raise RuntimeError(
+                        "Limite de tentativas no login persistiu mesmo após aguardar."
+                    )
+
+                logger.warning(
+                    "[%s] Site exibiu 'Muitas tentativas'. Aguardando %.0fs antes de tentar novamente...",
+                    conta.usuario,
+                    espera_s,
+                )
+                if rate_limiter is not None:
+                    await rate_limiter.registrar_bloqueio(espera_s)
+                await asyncio.sleep(espera_s)
+                rate_limited = True
+                break
+
+            await asyncio.sleep(0.5)
+
+        if logado:
+            try:
+                await page.wait_for_load_state("networkidle", timeout=5000)
+            except PlaywrightTimeoutError:
+                pass
+            logger.info("[%s] Login confirmado.", conta.usuario)
+            return
+
+        if rate_limited:
+            continue
+
         raise RuntimeError(
             "Falha no login (formulário continuou aberto; verifique usuário/senha ou conexão)."
-        ) from exc
-
-    try:
-        await page.wait_for_load_state("networkidle", timeout=5000)
-    except PlaywrightTimeoutError:
-        pass
-
-    logger.info("[%s] Login confirmado.", conta.usuario)
+        )
 
 
 async def executar_roleta(
@@ -488,12 +585,12 @@ async def executar_roleta(
     link_roleta = page.locator("a:has-text('Roleta')").first
     await link_roleta.click(force=True)
     await page.wait_for_selector("#state-rou", state="visible", timeout=timeout_ms)
-    await asyncio.sleep(0.8)
+    await asyncio.sleep(1.0)
 
     botao_roleta = page.locator("#btn-spin")
     if await botao_roleta.is_visible() and await botao_roleta.is_enabled():
         await botao_roleta.scroll_into_view_if_needed()
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.4)
         await botao_roleta.click()
         logger.info("[%s] Roleta girada com sucesso!", usuario)
         await asyncio.sleep(4)
@@ -501,6 +598,14 @@ async def executar_roleta(
 
     logger.info("[%s] Roleta já estava girada hoje.", usuario)
     return True
+
+
+def _voto_em_andamento(texto_upper: str) -> bool:
+    return (
+        "AGUARDANDO VOTAÇÃO" in texto_upper
+        or "AGUARDANDO VOTACAO" in texto_upper
+        or "VOTO CONTABILIZADO" in texto_upper
+    )
 
 
 async def executar_votacao(
@@ -512,7 +617,8 @@ async def executar_votacao(
 ) -> tuple[bool, int]:
     timeout_ms = int(config["timeout_ms"])
     votos_esperados = int(config["votos_esperados"])
-    espera_confirmacao = float(config["espera_confirmacao_voto_s"])
+    espera_confirmacao = float(config.get("espera_confirmacao_voto_s", 4))
+    timeout_confirmacao = float(config.get("timeout_confirmacao_voto_s", 60))
 
     link_votar = page.locator("a:has-text('Votar')").first
     await link_votar.click(force=True)
@@ -528,52 +634,93 @@ async def executar_votacao(
 
     max_cliques = max(4, votos_esperados * 2)
     cliques = 0
-    while cliques < max_cliques:
-        await page.bring_to_front()
-        botoes_disponiveis = page.locator("button, a").filter(has_text=PADRAO_VOTAR)
-        if await botoes_disponiveis.count() == 0:
-            break
 
-        botao_atual = botoes_disponiveis.first
-        await botao_atual.scroll_into_view_if_needed()
-        await botao_atual.click(force=True)
-        cliques += 1
-        logger.info("[%s] Clique disparado no voto disponível (%d)!", usuario, cliques)
-        await asyncio.sleep(1.5)
-        await fechar_abas_extras(context, page)
+    async def _clicar_votos_disponiveis() -> None:
+        nonlocal cliques
+        while cliques < max_cliques:
+            await page.bring_to_front()
+            botoes_disponiveis = page.locator("button, a").filter(has_text=PADRAO_VOTAR)
+            if await botoes_disponiveis.count() == 0:
+                break
+
+            botao_atual = botoes_disponiveis.first
+            await botao_atual.scroll_into_view_if_needed()
+            await botao_atual.click(force=True)
+            cliques += 1
+            logger.info("[%s] Clique disparado no voto disponível (%d)!", usuario, cliques)
+            # Mantém as abas dos topsites abertas enquanto os votos são contabilizados
+            await asyncio.sleep(2.5)
+            await page.bring_to_front()
+
+    await _clicar_votos_disponiveis()
 
     await page.bring_to_front()
-    logger.info("[%s] Aguardando confirmação de cooldown na tela...", usuario)
-    try:
-        await page.wait_for_function(
-            """() => {
-                const texto = document.body.innerText.toUpperCase();
-                return !texto.includes('VOTAR AGORA');
-            }""",
-            timeout=20000,
-        )
-    except PlaywrightTimeoutError:
-        logger.warning("[%s] Tempo limite de 20s aguardando 'VOTAR AGORA' sumir.", usuario)
+    logger.info(
+        "[%s] Aguardando tempo de cooldown aparecer na tela (até %.0fs)...",
+        usuario,
+        timeout_confirmacao,
+    )
 
-    if espera_confirmacao > 0:
+    limite = time.monotonic() + timeout_confirmacao
+    ultimo_status_log: tuple[int, bool, bool] | None = None
+    cooldowns_na_tela = 0
+    confirmado = False
+
+    while True:
+        await page.bring_to_front()
+        texto_pagina = (await page.inner_text("body")).upper()
+        cooldowns_na_tela = texto_pagina.count("AGUARDANDO COOLDOWN")
+        tem_votar = "VOTAR AGORA" in texto_pagina
+        em_andamento = _voto_em_andamento(texto_pagina)
+
+        if not tem_votar and not em_andamento and cooldowns_na_tela >= votos_esperados:
+            confirmado = True
+            break
+
+        if time.monotonic() >= limite:
+            break
+
+        # Se um botão voltar para 'VOTAR AGORA' durante a espera, tenta clicar novamente
+        if tem_votar and cliques < max_cliques:
+            await _clicar_votos_disponiveis()
+            continue
+
+        estado_atual = (cooldowns_na_tela, tem_votar, em_andamento)
+        if estado_atual != ultimo_status_log:
+            detalhe_prog = " | contabilizando voto..." if em_andamento else ""
+            logger.info(
+                "[%s] Aguardando cooldown dos votos (%d/%d confirmados%s)...",
+                usuario,
+                cooldowns_na_tela,
+                votos_esperados,
+                detalhe_prog,
+            )
+            ultimo_status_log = estado_atual
+
+        await asyncio.sleep(1.5)
+
+    if confirmado and espera_confirmacao > 0:
         logger.info(
-            "[%s] Aguardando %.0fs finais para confirmação...", usuario, espera_confirmacao
+            "[%s] Cooldowns exibidos (%d/%d). Aguardando %.0fs finais antes de fechar...",
+            usuario,
+            cooldowns_na_tela,
+            votos_esperados,
+            espera_confirmacao,
         )
         await asyncio.sleep(espera_confirmacao)
 
     await fechar_abas_extras(context, page)
-    texto_pagina = (await page.inner_text("body")).upper()
-    cooldowns_na_tela = texto_pagina.count("AGUARDANDO COOLDOWN")
 
-    if "VOTAR AGORA" not in texto_pagina and cooldowns_na_tela >= votos_esperados:
+    if confirmado:
         logger.info(
             "[%s] Confirmado: %d cooldowns ativos na tela!", usuario, cooldowns_na_tela
         )
         return True, cooldowns_na_tela
 
     logger.warning(
-        "[%s] Cooldowns confirmados = %d (esperado >= %d).",
+        "[%s] Tempo limite de %.0fs atingido: cooldowns confirmados = %d (esperado >= %d).",
         usuario,
+        timeout_confirmacao,
         cooldowns_na_tela,
         votos_esperados,
     )
@@ -616,6 +763,7 @@ async def processar_conta(
     logger: logging.Logger,
     tentativa_num: int,
     headless: bool = False,
+    rate_limiter: ControleRateLimit | None = None,
 ) -> ResultadoConta:
     agora = obter_agora(config)
     cooldown_h = float(config["cooldown_votos_horas"])
@@ -672,7 +820,7 @@ async def processar_conta(
 
     try:
         try:
-            await fazer_login(page, conta, config, logger)
+            await fazer_login(page, conta, config, logger, rate_limiter=rate_limiter)
         except Exception as erro_login:
             logger.error("[%s] Erro no login: %s", conta.usuario, erro_login)
             await salvar_screenshot_erro(page, conta.usuario, "login", logger)
@@ -928,6 +1076,8 @@ async def executar_ciclo(
 ) -> int:
     inicio = time.monotonic()
     status_lock = asyncio.Lock()
+    rate_limiter = ControleRateLimit()
+    intervalo_entre_contas = float(config.get("intervalo_entre_contas_s", 8))
     resultados_por_conta: dict[str, ResultadoConta] = {}
 
     async with async_playwright() as p:
@@ -941,18 +1091,21 @@ async def executar_ciclo(
                     break
 
                 if rodada > 1:
+                    espera_rodada = max(10.0, intervalo_entre_contas)
                     logger.info(
-                        "\n=== Rodada de retentativa %d/%d para %d conta(s): %s ===",
+                        "\n=== Rodada de retentativa %d/%d para %d conta(s): %s (aguardando %.0fs) ===",
                         rodada,
                         max_tentativas,
                         len(pendentes),
                         ", ".join(c.usuario for c in pendentes),
+                        espera_rodada,
                     )
-                    await asyncio.sleep(5)
+                    await asyncio.sleep(espera_rodada)
 
                 semaforo = asyncio.Semaphore(paralelo)
+                total_rodada = len(pendentes)
 
-                async def worker(conta: ContaConfig) -> ResultadoConta:
+                async def worker(indice: int, conta: ContaConfig) -> ResultadoConta:
                     async with semaforo:
                         res = await processar_conta(
                             browser=browser,
@@ -965,12 +1118,23 @@ async def executar_ciclo(
                             logger=logger,
                             tentativa_num=rodada,
                             headless=headless,
+                            rate_limiter=rate_limiter,
                         )
-                        if paralelo == 1 and res.status != "PULADA":
-                            await asyncio.sleep(2)
+                        if (
+                            res.status != "PULADA"
+                            and intervalo_entre_contas > 0
+                            and indice < total_rodada - 1
+                        ):
+                            logger.info(
+                                "Aguardando %.0fs antes da próxima conta para evitar bloqueio do site...",
+                                intervalo_entre_contas,
+                            )
+                            await asyncio.sleep(intervalo_entre_contas)
                         return res
 
-                resultados_rodada = await asyncio.gather(*(worker(c) for c in pendentes))
+                resultados_rodada = await asyncio.gather(
+                    *(worker(i, c) for i, c in enumerate(pendentes))
+                )
                 proxima_lista: list[ContaConfig] = []
                 mapa_contas = {c.usuario: c for c in pendentes}
                 for res in resultados_rodada:

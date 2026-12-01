@@ -285,8 +285,26 @@
                         </div>
 
                         <div class="field">
-                            <label for="cfg-espera-voto">Espera de Confirmação de Voto (s)</label>
+                            <label for="cfg-timeout-voto">Tempo Máx. p/ Cooldown do Voto (s)</label>
+                            <input type="number" id="cfg-timeout-voto" min="5" step="5" required>
+                            <span class="field-hint">Aguarda o cooldown aparecer na tela antes de fechar a conta.</span>
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-espera-voto">Espera Final após Cooldown (s)</label>
                             <input type="number" id="cfg-espera-voto" min="0" step="1" required>
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-intervalo-contas">Intervalo entre Contas (s)</label>
+                            <input type="number" id="cfg-intervalo-contas" min="0" step="1" required>
+                            <span class="field-hint">Pausa entre contas para evitar 'Muitas tentativas' no login.</span>
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-espera-rate-limit">Espera se Bloqueio de Login (s)</label>
+                            <input type="number" id="cfg-espera-rate-limit" min="5" step="5" required>
+                            <span class="field-hint">Padrão 65s quando o site pedir 'Aguarda 1 minuto'.</span>
                         </div>
 
                         <div class="field">

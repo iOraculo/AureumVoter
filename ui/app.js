@@ -307,7 +307,10 @@
         $("#cfg-otimizar-headless").checked = Boolean(cfg.otimizar_headless);
         $("#cfg-cooldown").value = cfg.cooldown_votos_horas ?? 11;
         $("#cfg-votos-esp").value = cfg.votos_esperados ?? 2;
-        $("#cfg-espera-voto").value = cfg.espera_confirmacao_voto_s ?? 8;
+        $("#cfg-timeout-voto").value = cfg.timeout_confirmacao_voto_s ?? 60;
+        $("#cfg-espera-voto").value = cfg.espera_confirmacao_voto_s ?? 4;
+        $("#cfg-intervalo-contas").value = cfg.intervalo_entre_contas_s ?? 8;
+        $("#cfg-espera-rate-limit").value = cfg.espera_rate_limit_s ?? 65;
         $("#cfg-timezone").value = cfg.timezone || "";
         $("#cfg-retencao").value = cfg.retencao_dias ?? 14;
         $("#cfg-webhook").value = cfg.webhook_discord || "";
@@ -661,7 +664,10 @@
                     otimizar_headless: $("#cfg-otimizar-headless").checked,
                     cooldown_votos_horas: Number($("#cfg-cooldown").value),
                     votos_esperados: Number($("#cfg-votos-esp").value),
+                    timeout_confirmacao_voto_s: Number($("#cfg-timeout-voto").value),
                     espera_confirmacao_voto_s: Number($("#cfg-espera-voto").value),
+                    intervalo_entre_contas_s: Number($("#cfg-intervalo-contas").value),
+                    espera_rate_limit_s: Number($("#cfg-espera-rate-limit").value),
                     timezone: $("#cfg-timezone").value,
                     retencao_dias: Number($("#cfg-retencao").value),
                     notificar_apenas_erros: $("#cfg-notificar-erros").checked,
