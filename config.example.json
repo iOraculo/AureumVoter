@@ -15,7 +15,12 @@
     "max_tentativas": 2,
     "paralelo": 1,
     "headless": false,
+    "otimizar_headless": true,
     "navegador": "auto",
     "timeout_ms": 15000,
-    "espera_confirmacao_voto_s": 8
+    "espera_confirmacao_voto_s": 8,
+    "timezone": "America/Sao_Paulo",
+    "retencao_dias": 14,
+    "webhook_discord": "",
+    "notificar_apenas_erros": false
 }

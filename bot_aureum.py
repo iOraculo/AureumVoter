@@ -8,10 +8,12 @@ import os
 import re
 import sys
 import time
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from playwright.async_api import (
     Browser,
@@ -31,6 +33,8 @@ DEFAULT_STATUS_PATH = BASE_DIR / "status_contas.json"
 LOGS_DIR = BASE_DIR / "logs"
 SCREENSHOTS_DIR = BASE_DIR / "screenshots"
 PADRAO_VOTAR = re.compile(r"votar\s+agora", re.IGNORECASE)
+SENHAS_PLACEHOLDER = {"SUA_SENHA_AQUI", "SENHA_ESPECIFICA"}
+RECURSOS_BLOQUEADOS_HEADLESS = {"image", "media", "font"}
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "url_base": "https://aureumro.com",
@@ -43,9 +47,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "max_tentativas": 2,
     "paralelo": 1,
     "headless": False,
+    "otimizar_headless": True,
     "navegador": "auto",
     "timeout_ms": 15000,
     "espera_confirmacao_voto_s": 8,
+    "timezone": "",
+    "retencao_dias": 14,
+    "webhook_discord": "",
+    "notificar_apenas_erros": False,
 }
 
 
@@ -61,8 +70,38 @@ class ResultadoConta:
     status: str
     roleta_ok: bool = False
     votos_ok: bool = False
+    roleta_ignorada: bool = False
+    votos_ignorados: bool = False
     tentativas: int = 0
     detalhe: str = ""
+
+
+def obter_agora(
+    config: dict[str, Any] | None = None, logger: logging.Logger | None = None
+) -> datetime:
+    tz_nome = str((config or {}).get("timezone", "") or "").strip()
+    if not tz_nome:
+        return datetime.now()
+    try:
+        return datetime.now(ZoneInfo(tz_nome))
+    except ZoneInfoNotFoundError:
+        if logger:
+            logger.warning(
+                "Fuso horário '%s' não encontrado; usando horário local. "
+                "(No Windows, instale o pacote 'tzdata'.)",
+                tz_nome,
+            )
+        return datetime.now()
+
+
+def _normalizar_dt(dt: datetime, referencia: datetime) -> datetime:
+    if referencia.tzinfo is not None:
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=referencia.tzinfo)
+        return dt.astimezone(referencia.tzinfo)
+    if dt.tzinfo is not None:
+        return dt.astimezone().replace(tzinfo=None)
+    return dt
 
 
 def configurar_logger() -> logging.Logger:
@@ -89,6 +128,36 @@ def configurar_logger() -> logging.Logger:
     return logger
 
 
+def limpar_arquivos_antigos(
+    diretorio: Path,
+    padrao: str,
+    retencao_dias: int,
+    logger: logging.Logger | None = None,
+) -> int:
+    if retencao_dias <= 0 or not diretorio.exists():
+        return 0
+
+    limite_ts = time.time() - (retencao_dias * 86400)
+    removidos = 0
+    for arquivo in diretorio.glob(padrao):
+        if not arquivo.is_file():
+            continue
+        try:
+            if arquivo.stat().st_mtime < limite_ts:
+                arquivo.unlink()
+                removidos += 1
+        except OSError:
+            pass
+
+    if removidos > 0 and logger:
+        logger.info(
+            "Limpeza automática: %d arquivo(s) antigo(s) removido(s) de %s.",
+            removidos,
+            diretorio.name,
+        )
+    return removidos
+
+
 def carregar_config(caminho: Path) -> dict[str, Any]:
     if not caminho.exists():
         raise FileNotFoundError(
@@ -99,11 +168,55 @@ def carregar_config(caminho: Path) -> dict[str, Any]:
     with caminho.open("r", encoding="utf-8") as f:
         dados = json.load(f)
 
+    if not isinstance(dados, dict):
+        raise ValueError(f"Arquivo de configuração inválido (esperado objeto JSON): {caminho}")
+
     config = {**DEFAULT_CONFIG, **dados}
     senha_env = os.environ.get("AUREUM_SENHA")
     if senha_env:
         config["senha_padrao"] = senha_env
+    webhook_env = os.environ.get("AUREUM_WEBHOOK_DISCORD")
+    if webhook_env:
+        config["webhook_discord"] = webhook_env
     return config
+
+
+def validar_config(
+    config: dict[str, Any],
+    contas: list[ContaConfig],
+    validar_credenciais: bool = True,
+    logger: logging.Logger | None = None,
+) -> None:
+    url_base = str(config.get("url_base", "")).strip()
+    if not url_base.startswith(("http://", "https://")):
+        raise ValueError(f"'url_base' inválida: '{url_base}'. Use uma URL http:// ou https://.")
+
+    if float(config["cooldown_votos_horas"]) <= 0:
+        raise ValueError("'cooldown_votos_horas' deve ser maior que zero.")
+    if int(config["votos_esperados"]) < 1:
+        raise ValueError("'votos_esperados' deve ser maior ou igual a 1.")
+    if int(config["timeout_ms"]) < 1000:
+        raise ValueError("'timeout_ms' deve ser de pelo menos 1000 ms.")
+    if float(config["espera_confirmacao_voto_s"]) < 0:
+        raise ValueError("'espera_confirmacao_voto_s' não pode ser negativo.")
+    if int(config.get("retencao_dias", 14)) < 0:
+        raise ValueError("'retencao_dias' não pode ser negativo.")
+
+    if validar_credenciais:
+        sem_senha = [c.usuario for c in contas if not c.senha.strip()]
+        if sem_senha:
+            raise ValueError(
+                "Conta(s) sem senha definida: "
+                + ", ".join(sem_senha)
+                + ". Preencha 'senha_padrao', a senha da conta ou a variável AUREUM_SENHA."
+            )
+
+        placeholders = [c.usuario for c in contas if c.senha.strip() in SENHAS_PLACEHOLDER]
+        if placeholders and logger:
+            logger.warning(
+                "Atenção: senha de exemplo detectada na(s) conta(s): %s.",
+                ", ".join(placeholders),
+            )
 
 
 def montar_contas(config: dict[str, Any]) -> list[ContaConfig]:
@@ -150,6 +263,7 @@ def carregar_status(caminho: Path) -> dict[str, Any]:
 
 
 def salvar_status_atomico(caminho: Path, status: dict[str, Any]) -> None:
+    caminho.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = caminho.with_suffix(caminho.suffix + ".tmp")
     with tmp_path.open("w", encoding="utf-8") as f:
         json.dump(status, f, indent=4, ensure_ascii=False)
@@ -173,7 +287,9 @@ def roleta_concluida_hoje(registro: dict[str, Any] | None, agora: datetime) -> b
     dt = _parse_iso(registro.get("roleta_em"))
     if dt is None and registro.get("roleta"):
         dt = _parse_iso(registro.get("concluida_em"))
-    return dt is not None and dt.date() == agora.date()
+    if dt is None:
+        return False
+    return _normalizar_dt(dt, agora).date() == agora.date()
 
 
 def votos_em_cooldown(
@@ -189,7 +305,7 @@ def votos_em_cooldown(
         dt = _parse_iso(registro.get("concluida_em"))
     if dt is None:
         return False
-    return (agora - dt) < timedelta(hours=cooldown_horas)
+    return (agora - _normalizar_dt(dt, agora)) < timedelta(hours=cooldown_horas)
 
 
 def tempo_restante_votos(
@@ -205,7 +321,7 @@ def tempo_restante_votos(
         dt = _parse_iso(registro.get("concluida_em"))
     if dt is None:
         return None
-    restante = timedelta(hours=cooldown_horas) - (agora - dt)
+    restante = timedelta(hours=cooldown_horas) - (agora - _normalizar_dt(dt, agora))
     return restante if restante.total_seconds() > 0 else None
 
 
@@ -217,10 +333,54 @@ def formatar_timedelta(td: timedelta | None) -> str:
     return f"Cooldown ({horas}h{minutos:02d}m)"
 
 
+def calcular_proximo_ciclo_segundos(
+    contas: list[ContaConfig],
+    status: dict[str, Any],
+    config: dict[str, Any],
+    args: argparse.Namespace,
+    agora: datetime,
+) -> int:
+    intervalo_min = getattr(args, "intervalo_min", None)
+    if intervalo_min is not None and intervalo_min > 0:
+        return int(intervalo_min * 60)
+
+    cooldown_h = float(config["cooldown_votos_horas"])
+    votos_esp = int(config["votos_esperados"])
+    proximos: list[float] = []
+
+    proxima_meia_noite = (agora + timedelta(days=1)).replace(
+        hour=0, minute=1, second=0, microsecond=0
+    )
+    ate_meia_noite = max(60.0, (proxima_meia_noite - agora).total_seconds())
+
+    for c in contas:
+        reg = status.get(c.usuario)
+        if not args.so_votos:
+            if roleta_concluida_hoje(reg, agora):
+                proximos.append(ate_meia_noite)
+            else:
+                proximos.append(0.0)
+        if not args.so_roleta:
+            restante = tempo_restante_votos(reg, agora, cooldown_h, votos_esp)
+            if restante is None:
+                proximos.append(0.0)
+            else:
+                proximos.append(restante.total_seconds() + 60.0)
+
+    if not proximos:
+        return 15 * 60
+
+    menor = min(proximos)
+    if menor <= 0:
+        # Alguma conta continuou pendente após falhar todas as tentativas; aplica backoff de 15 min
+        return 15 * 60
+    return max(60, int(menor))
+
+
 def exibir_status_contas(
     contas: list[ContaConfig], status: dict[str, Any], config: dict[str, Any]
 ) -> None:
-    agora = datetime.now()
+    agora = obter_agora(config)
     cooldown_h = float(config["cooldown_votos_horas"])
     votos_esp = int(config["votos_esperados"])
 
@@ -234,7 +394,7 @@ def exibir_status_contas(
         r_ok = "Feita" if roleta_concluida_hoje(reg, agora) else "Pendente"
         v_txt = formatar_timedelta(tempo_restante_votos(reg, agora, cooldown_h, votos_esp))
         ult_dt = _parse_iso(reg.get("concluida_em")) if reg else None
-        ult_txt = ult_dt.strftime("%d/%m %H:%M") if ult_dt else "-"
+        ult_txt = _normalizar_dt(ult_dt, agora).strftime("%d/%m %H:%M") if ult_dt else "-"
         print(f"{c.usuario:<20} {r_ok:<16} {v_txt:<22} {ult_txt}")
     print("========================================================================\n")
 
@@ -410,9 +570,10 @@ async def atualizar_registro_status(
     roleta_ok: bool | None = None,
     votos_ok: bool | None = None,
     votos_cooldown: int | None = None,
+    agora: datetime | None = None,
 ) -> None:
     async with lock:
-        agora_iso = datetime.now().isoformat()
+        agora_iso = (agora or datetime.now()).isoformat()
         reg = dict(status.get(usuario, {}))
         if roleta_ok:
             reg["roleta"] = True
@@ -436,8 +597,9 @@ async def processar_conta(
     args: argparse.Namespace,
     logger: logging.Logger,
     tentativa_num: int,
+    headless: bool = False,
 ) -> ResultadoConta:
-    agora = datetime.now()
+    agora = obter_agora(config)
     cooldown_h = float(config["cooldown_votos_horas"])
     votos_esp = int(config["votos_esperados"])
     reg_atual = status.get(conta.usuario)
@@ -459,6 +621,8 @@ async def processar_conta(
             status="PULADA",
             roleta_ok=True,
             votos_ok=True,
+            roleta_ignorada=args.so_votos,
+            votos_ignorados=args.so_roleta,
             tentativas=0,
             detalhe="Já concluída neste turno",
         )
@@ -467,11 +631,20 @@ async def processar_conta(
         "--- [%s] Iniciando (tentativa %d) | Roleta: %s | Votos: %s ---",
         conta.usuario,
         tentativa_num,
-        "Fazer" if precisa_roleta else "OK",
-        "Fazer" if precisa_votos else "OK",
+        "Ignorada" if args.so_votos else ("Fazer" if precisa_roleta else "OK"),
+        "Ignorados" if args.so_roleta else ("Fazer" if precisa_votos else "OK"),
     )
 
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    if headless and config.get("otimizar_headless", True):
+        async def _bloquear_recursos(route: Any) -> None:
+            if route.request.resource_type in RECURSOS_BLOQUEADOS_HEADLESS:
+                await route.abort()
+            else:
+                await route.continue_()
+
+        await context.route("**/*", _bloquear_recursos)
+
     page = await context.new_page()
     page.set_default_timeout(int(config["timeout_ms"]))
 
@@ -490,6 +663,8 @@ async def processar_conta(
                 status="ERRO",
                 roleta_ok=roleta_ok,
                 votos_ok=votos_ok,
+                roleta_ignorada=args.so_votos,
+                votos_ignorados=args.so_roleta,
                 tentativas=tentativa_num,
                 detalhe=f"Login: {erro_login}",
             )
@@ -499,7 +674,12 @@ async def processar_conta(
                 roleta_ok = await executar_roleta(page, conta.usuario, config, logger)
                 if roleta_ok:
                     await atualizar_registro_status(
-                        status, status_path, status_lock, conta.usuario, roleta_ok=True
+                        status,
+                        status_path,
+                        status_lock,
+                        conta.usuario,
+                        roleta_ok=True,
+                        agora=obter_agora(config),
                     )
             except Exception as erro_roleta:
                 logger.error("[%s] Erro na roleta: %s", conta.usuario, erro_roleta)
@@ -519,6 +699,7 @@ async def processar_conta(
                         conta.usuario,
                         votos_ok=True,
                         votos_cooldown=qtd_cooldowns,
+                        agora=obter_agora(config),
                     )
                 else:
                     await salvar_screenshot_erro(page, conta.usuario, "votos", logger)
@@ -538,22 +719,33 @@ async def processar_conta(
                 status="OK",
                 roleta_ok=True,
                 votos_ok=True,
+                roleta_ignorada=args.so_votos,
+                votos_ignorados=args.so_roleta,
                 tentativas=tentativa_num,
                 detalhe="Concluída",
             )
 
-        status_final = "PARCIAL" if (roleta_ok or votos_ok) else "ERRO"
+        alguma_executada_ok = (precisa_roleta and roleta_ok) or (precisa_votos and votos_ok)
+        status_final = "PARCIAL" if alguma_executada_ok else "ERRO"
         return ResultadoConta(
             usuario=conta.usuario,
             status=status_final,
             roleta_ok=roleta_ok,
             votos_ok=votos_ok,
+            roleta_ignorada=args.so_votos,
+            votos_ignorados=args.so_roleta,
             tentativas=tentativa_num,
             detalhe=" | ".join(erros) if erros else "Pendência não confirmada",
         )
     finally:
-        await fechar_abas_extras(context, page)
-        await context.close()
+        try:
+            await fechar_abas_extras(context, page)
+        except Exception:
+            pass
+        try:
+            await context.close()
+        except Exception as erro_close:
+            logger.warning("[%s] Aviso ao fechar contexto: %s", conta.usuario, erro_close)
 
 
 def imprimir_resumo(
@@ -570,8 +762,8 @@ def imprimir_resumo(
     contadores = {"OK": 0, "PULADA": 0, "PARCIAL": 0, "ERRO": 0}
     for r in resultados:
         contadores[r.status] = contadores.get(r.status, 0) + 1
-        r_str = "OK" if r.roleta_ok else "FALHA"
-        v_str = "OK" if r.votos_ok else "FALHA"
+        r_str = "-" if r.roleta_ignorada else ("OK" if r.roleta_ok else "FALHA")
+        v_str = "-" if r.votos_ignorados else ("OK" if r.votos_ok else "FALHA")
         linhas.append(
             f"{r.usuario:<18} {r.status:<10} {r_str:<8} {v_str:<8} {r.tentativas:<6} {r.detalhe}"
         )
@@ -588,6 +780,78 @@ def imprimir_resumo(
     )
     for linha in linhas:
         logger.info("%s", linha)
+
+
+def _post_json(url: str, payload: dict[str, Any], timeout: float = 10.0) -> None:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "AureumVoter/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout):
+        pass
+
+
+async def enviar_webhook_discord(
+    config: dict[str, Any],
+    resultados: list[ResultadoConta],
+    duracao_s: float,
+    logger: logging.Logger,
+) -> bool:
+    webhook_url = str(config.get("webhook_discord", "") or "").strip()
+    if not webhook_url:
+        return False
+
+    contadores = {"OK": 0, "PULADA": 0, "PARCIAL": 0, "ERRO": 0}
+    falhas: list[str] = []
+    for r in resultados:
+        contadores[r.status] = contadores.get(r.status, 0) + 1
+        if r.status in ("ERRO", "PARCIAL"):
+            falhas.append(f"- `{r.usuario}` ({r.status}): {r.detalhe}")
+
+    tem_falhas = bool(falhas)
+    if bool(config.get("notificar_apenas_erros", False)) and not tem_falhas:
+        return False
+
+    if contadores["ERRO"] > 0:
+        cor = 0xE74C3C
+    elif contadores["PARCIAL"] > 0:
+        cor = 0xF1C40F
+    else:
+        cor = 0x2ECC71
+
+    descricao = (
+        f"**OK:** {contadores['OK']} | **Puladas:** {contadores['PULADA']} | "
+        f"**Parciais:** {contadores['PARCIAL']} | **Erros:** {contadores['ERRO']}\n"
+        f"**Duração:** {duracao_s:.1f}s"
+    )
+    if falhas:
+        bloco_falhas = "\n".join(falhas)
+        if len(bloco_falhas) > 1500:
+            bloco_falhas = bloco_falhas[:1497] + "..."
+        descricao += f"\n\n**Pendências:**\n{bloco_falhas}"
+
+    payload = {
+        "embeds": [
+            {
+                "title": "AureumVoter — Resumo da Execução",
+                "description": descricao,
+                "color": cor,
+            }
+        ]
+    }
+    try:
+        await asyncio.to_thread(_post_json, webhook_url, payload)
+        logger.info("Notificação enviada ao webhook Discord.")
+        return True
+    except Exception as erro:
+        logger.warning("Não foi possível enviar notificação ao Discord: %s", erro)
+        return False
 
 
 async def iniciar_navegador(
@@ -632,10 +896,96 @@ async def iniciar_navegador(
     ) from ultimo_erro
 
 
+async def executar_ciclo(
+    contas: list[ContaConfig],
+    status: dict[str, Any],
+    status_path: Path,
+    config: dict[str, Any],
+    args: argparse.Namespace,
+    headless: bool,
+    navegador: str,
+    paralelo: int,
+    max_tentativas: int,
+    logger: logging.Logger,
+) -> int:
+    inicio = time.monotonic()
+    status_lock = asyncio.Lock()
+    resultados_por_conta: dict[str, ResultadoConta] = {}
+
+    async with async_playwright() as p:
+        browser = await iniciar_navegador(
+            p, headless=headless, navegador=navegador, logger=logger
+        )
+        try:
+            pendentes = list(contas)
+            for rodada in range(1, max_tentativas + 1):
+                if not pendentes:
+                    break
+
+                if rodada > 1:
+                    logger.info(
+                        "\n=== Rodada de retentativa %d/%d para %d conta(s): %s ===",
+                        rodada,
+                        max_tentativas,
+                        len(pendentes),
+                        ", ".join(c.usuario for c in pendentes),
+                    )
+                    await asyncio.sleep(5)
+
+                semaforo = asyncio.Semaphore(paralelo)
+
+                async def worker(conta: ContaConfig) -> ResultadoConta:
+                    async with semaforo:
+                        res = await processar_conta(
+                            browser=browser,
+                            conta=conta,
+                            status=status,
+                            status_path=status_path,
+                            status_lock=status_lock,
+                            config=config,
+                            args=args,
+                            logger=logger,
+                            tentativa_num=rodada,
+                            headless=headless,
+                        )
+                        if paralelo == 1 and res.status != "PULADA":
+                            await asyncio.sleep(2)
+                        return res
+
+                resultados_rodada = await asyncio.gather(*(worker(c) for c in pendentes))
+                proxima_lista: list[ContaConfig] = []
+                mapa_contas = {c.usuario: c for c in pendentes}
+                for res in resultados_rodada:
+                    resultados_por_conta[res.usuario] = res
+                    if res.status in ("ERRO", "PARCIAL"):
+                        proxima_lista.append(mapa_contas[res.usuario])
+                pendentes = proxima_lista
+        finally:
+            try:
+                await browser.close()
+            except Exception as erro_close:
+                logger.warning("Aviso ao fechar navegador: %s", erro_close)
+
+    duracao_s = time.monotonic() - inicio
+    resultados_ordenados = [
+        resultados_por_conta[c.usuario]
+        for c in contas
+        if c.usuario in resultados_por_conta
+    ]
+    imprimir_resumo(resultados_ordenados, duracao_s, logger)
+    await enviar_webhook_discord(config, resultados_ordenados, duracao_s, logger)
+    tem_falhas = any(r.status in ("ERRO", "PARCIAL") for r in resultados_ordenados)
+    return 1 if tem_falhas else 0
+
+
 async def executar_rotina(args: argparse.Namespace) -> int:
     logger = configurar_logger()
     config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG_PATH
-    status_path = DEFAULT_STATUS_PATH
+    status_path = (
+        Path(args.status_file).resolve()
+        if getattr(args, "status_file", None)
+        else DEFAULT_STATUS_PATH
+    )
 
     config = carregar_config(config_path)
     contas = montar_contas(config)
@@ -651,6 +1001,13 @@ async def executar_rotina(args: argparse.Namespace) -> int:
                 "Nenhuma das contas informadas em --conta foi encontrada na configuração."
             )
             return 1
+
+    validar_config(config, contas, validar_credenciais=not args.status, logger=logger)
+    obter_agora(config, logger=logger)
+
+    retencao_dias = int(config.get("retencao_dias", 14))
+    limpar_arquivos_antigos(LOGS_DIR, "bot_*.log", retencao_dias, logger)
+    limpar_arquivos_antigos(SCREENSHOTS_DIR, "erro_*.png", retencao_dias, logger)
 
     status = carregar_status(status_path)
     if args.status:
@@ -692,68 +1049,49 @@ async def executar_rotina(args: argparse.Namespace) -> int:
         max_tentativas,
     )
 
-    inicio = time.monotonic()
-    status_lock = asyncio.Lock()
-    resultados_por_conta: dict[str, ResultadoConta] = {}
+    if not getattr(args, "loop", False):
+        return await executar_ciclo(
+            contas=contas,
+            status=status,
+            status_path=status_path,
+            config=config,
+            args=args,
+            headless=headless,
+            navegador=navegador,
+            paralelo=paralelo,
+            max_tentativas=max_tentativas,
+            logger=logger,
+        )
 
-    async with async_playwright() as p:
-        browser = await iniciar_navegador(
-            p, headless=headless, navegador=navegador, logger=logger
+    ciclo = 0
+    while True:
+        ciclo += 1
+        logger.info("\n================ CICLO CONTINUO #%d ================", ciclo)
+        status = carregar_status(status_path)
+        await executar_ciclo(
+            contas=contas,
+            status=status,
+            status_path=status_path,
+            config=config,
+            args=args,
+            headless=headless,
+            navegador=navegador,
+            paralelo=paralelo,
+            max_tentativas=max_tentativas,
+            logger=logger,
+        )
+        agora = obter_agora(config)
+        espera_s = calcular_proximo_ciclo_segundos(contas, status, config, args, agora)
+        proximo_dt = agora + timedelta(seconds=espera_s)
+        logger.info(
+            "Modo --loop: próximo ciclo em %s (às %s). Pressione Ctrl+C para encerrar.",
+            formatar_timedelta(timedelta(seconds=espera_s)).replace("Cooldown ", ""),
+            proximo_dt.strftime("%d/%m %H:%M"),
         )
         try:
-            pendentes = list(contas)
-            for rodada in range(1, max_tentativas + 1):
-                if not pendentes:
-                    break
-
-                if rodada > 1:
-                    logger.info(
-                        "\n=== Rodada de retentativa %d/%d para %d conta(s): %s ===",
-                        rodada,
-                        max_tentativas,
-                        len(pendentes),
-                        ", ".join(c.usuario for c in pendentes),
-                    )
-                    await asyncio.sleep(5)
-
-                semaforo = asyncio.Semaphore(paralelo)
-
-                async def worker(conta: ContaConfig) -> ResultadoConta:
-                    async with semaforo:
-                        res = await processar_conta(
-                            browser=browser,
-                            conta=conta,
-                            status=status,
-                            status_path=status_path,
-                            status_lock=status_lock,
-                            config=config,
-                            args=args,
-                            logger=logger,
-                            tentativa_num=rodada,
-                        )
-                        if paralelo == 1 and res.status != "PULADA":
-                            await asyncio.sleep(2)
-                        return res
-
-                resultados_rodada = await asyncio.gather(*(worker(c) for c in pendentes))
-                proxima_lista: list[ContaConfig] = []
-                mapa_contas = {c.usuario: c for c in pendentes}
-                for res in resultados_rodada:
-                    resultados_por_conta[res.usuario] = res
-                    if res.status in ("ERRO", "PARCIAL"):
-                        proxima_lista.append(mapa_contas[res.usuario])
-                pendentes = proxima_lista
-        finally:
-            await browser.close()
-
-    resultados_ordenados = [
-        resultados_por_conta[c.usuario]
-        for c in contas
-        if c.usuario in resultados_por_conta
-    ]
-    imprimir_resumo(resultados_ordenados, time.monotonic() - inicio, logger)
-    tem_falhas = any(r.status in ("ERRO", "PARCIAL") for r in resultados_ordenados)
-    return 1 if tem_falhas else 0
+            await asyncio.sleep(espera_s)
+        except asyncio.CancelledError:
+            return 0
 
 
 def criar_parser() -> argparse.ArgumentParser:
@@ -812,6 +1150,21 @@ def criar_parser() -> argparse.ArgumentParser:
         "--config", type=str, help="Caminho alternativo para o arquivo config.json."
     )
     parser.add_argument(
+        "--status-file",
+        type=str,
+        help="Caminho alternativo para o arquivo status_contas.json.",
+    )
+    parser.add_argument(
+        "--loop",
+        action="store_true",
+        help="Executa continuamente aguardando o próximo cooldown/reset.",
+    )
+    parser.add_argument(
+        "--intervalo-min",
+        type=int,
+        help="Intervalo fixo em minutos entre ciclos quando usado com --loop.",
+    )
+    parser.add_argument(
         "--sem-pausa",
         action="store_true",
         help="Não aguarda ENTER ao finalizar (útil em agendamentos).",
@@ -831,6 +1184,9 @@ def main() -> None:
     codigo = 0
     try:
         codigo = asyncio.run(executar_rotina(args))
+    except KeyboardInterrupt:
+        print("\n[ENCERRADO] Execução interrompida pelo usuário.")
+        codigo = 0
     except Exception as erro:
         print(f"\n[ERRO CRÍTICO] {erro}")
         codigo = 1
