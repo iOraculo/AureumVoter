@@ -22,7 +22,7 @@ jobs:
 
       - name: Verificar sintaxe e config.example.json
         run: |
-          python -m py_compile bot_aureum.py
+          python -m py_compile bot_aureum.py web_ui.py
           python -c "import json; json.load(open('config.example.json', encoding='utf-8'))"
 
       - name: Executar testes

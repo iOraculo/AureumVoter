@@ -1,6 +1,6 @@
 # AureumVoter
 
-Automação em Python com Playwright para executar a **Roleta Diária** e a **Votação** em múltiplas contas no AureumRO.
+Automação em Python com Playwright para executar a **Roleta Diária** e a **Votação** em múltiplas contas no AureumRO, com **Painel Web Local** para gerenciar contas e configurar o agendamento automático de **12h em 12h**.
 
 ## Requisitos
 
@@ -19,20 +19,37 @@ Caso não tenha Edge nem Chrome instalados (ou queira usar o Chromium gerenciado
 playwright install chromium
 ```
 
-## Configuração
+## Painel Web Local (Interface)
 
-1. Copie `config.example.json` para `config.json`:
+Para abrir a interface visual no navegador:
+
+```bash
+python bot_aureum.py --ui
+```
+
+> **No executável Windows (`AureumVoter.exe`)**: dar clique duplo sem argumentos abre automaticamente o painel web; já o agendamento automático roda silenciosamente com `--headless --sem-pausa` e fecha ao terminar.
+
+Pelo painel você pode:
+- **Gerenciar contas**: adicionar conta individual ou em lote (`prefixo` + intervalo), editar senha, pausar/reativar ou excluir qualquer conta (mesmo contas criadas originalmente por `prefixo_usuario`).
+- **Configurar o agendamento de 12h em 12h**: ativar, alterar o horário inicial (ex.: `08:00` e `20:00`) ou desativar a tarefa `AureumVoter_12h` direto no Agendador de Tarefas do Windows (`schtasks`), ou copiar a linha de `cron` pronta no Linux/macOS.
+- **Executar manualmente**: disparar todas as contas ou apenas as selecionadas acompanhando o log ao vivo e visualizando screenshots de erro.
+- **Editar configurações**: ajustar navegador, paralelismo, cooldown, fuso horário, retenção de arquivos e webhook do Discord sem editar JSON manualmente.
+
+## Configuração manual (`config.json`)
+
+1. Copie `config.example.json` para `config.json` (ou deixe o painel criar automaticamente):
 
 ```bash
 cp config.example.json config.json
 ```
 
-2. Edite `config.json` com suas contas e preferências:
+2. Principais opções:
 
 - `url_base`: URL do site (`https://aureumro.com`).
 - `prefixo_usuario` + `total_numericas`: gera automaticamente `prefixo`, `prefixo1`, ..., `prefixoN`.
-- `senha_padrao`: senha usada pelas contas geradas e por `contas_extras` sem senha individual. Pode ser sobrescrita pela variável de ambiente `AUREUM_SENHA`.
+- `senha_padrao`: senha usada pelas contas sem senha individual. Pode ser sobrescrita pela variável de ambiente `AUREUM_SENHA`.
 - `contas_extras`: lista de strings (`"usuario"`) ou objetos (`{"usuario": "...", "senha": "..."}`).
+- `contas_pausadas`: lista de usuários temporariamente pausados (ignorados nas execuções automáticas).
 - `cooldown_votos_horas`: tempo de cooldown entre rodadas de votos (padrão: `11`).
 - `votos_esperados`: quantidade mínima de cooldowns esperados na tela para confirmar a votação (padrão: `2`).
 - `max_tentativas`: número máximo de rodadas de retentativa para contas com erro/parcial (padrão: `2`).
@@ -47,7 +64,7 @@ cp config.example.json config.json
 - `webhook_discord`: URL de webhook do Discord para envio do resumo final (também aceita a variável de ambiente `AUREUM_WEBHOOK_DISCORD`).
 - `notificar_apenas_erros`: quando `true`, só envia notificação ao Discord se houver `ERRO` ou `PARCIAL`.
 
-## Uso
+## Uso por linha de comando (CLI)
 
 Execução padrão:
 
@@ -61,16 +78,13 @@ Consultar o status atual (roleta do dia e cooldown de votos) sem abrir o navegad
 python bot_aureum.py --status
 ```
 
-Executar continuamente aguardando automaticamente o próximo cooldown/reset:
-
-```bash
-python bot_aureum.py --headless --loop
-```
-
 ### Opções de linha de comando
 
 | Flag | Descrição |
 | --- | --- |
+| `--ui` | Abre o painel web local no navegador. |
+| `--porta N` | Define a porta local do painel web (padrão: `8765`). |
+| `--no-browser` | Inicia o painel web sem abrir automaticamente o navegador. |
 | `--headless` / `--visivel` | Força modo invisível ou visível (sobrescreve `config.json`). |
 | `--so-roleta` / `--so-votos` | Executa somente a roleta diária ou somente a votação. |
 | `--conta USER [USER ...]` | Processa apenas as contas especificadas. |
@@ -83,7 +97,7 @@ python bot_aureum.py --headless --loop
 | `--status-file CAMINHO` | Usa um arquivo `status_contas.json` alternativo. |
 | `--loop` | Mantém o bot em execução aguardando o próximo cooldown ou reset diário. |
 | `--intervalo-min N` | Define intervalo fixo em minutos entre ciclos quando usado com `--loop`. |
-| `--sem-pausa` | Não aguarda `ENTER` ao finalizar (útil em agendamentos quando empacotado). |
+| `--sem-pausa` | Não aguarda `ENTER` ao finalizar (útil em agendamentos). |
 
 ## Testes
 
@@ -93,7 +107,7 @@ python -m unittest discover -s tests -v
 
 ## Build Windows (.exe)
 
-O workflow [.github/workflows/release.yml](.github/workflows/release.yml) gera `AureumVoter.exe` via PyInstaller sob demanda (`Actions -> Build Windows Executable -> Run workflow`) ou automaticamente ao publicar uma tag `v*` (ex.: `v1.0.0`).
+O workflow [.github/workflows/release.yml](.github/workflows/release.yml) gera `AureumVoter.exe` (já com o painel web embutido) via PyInstaller sob demanda (`Actions -> Build Windows Executable -> Run workflow`) ou automaticamente ao publicar uma tag `v*` (ex.: `v1.0.0`).
 
 ## Arquivos gerados em execução
 

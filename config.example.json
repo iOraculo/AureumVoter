@@ -10,6 +10,7 @@
             "senha": "SENHA_ESPECIFICA"
         }
     ],
+    "contas_pausadas": [],
     "cooldown_votos_horas": 11,
     "votos_esperados": 2,
     "max_tentativas": 2,

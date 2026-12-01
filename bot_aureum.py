@@ -42,6 +42,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "total_numericas": 0,
     "senha_padrao": "",
     "contas_extras": [],
+    "contas_pausadas": [],
     "cooldown_votos_horas": 11,
     "votos_esperados": 2,
     "max_tentativas": 2,
@@ -181,6 +182,16 @@ def carregar_config(caminho: Path) -> dict[str, Any]:
     return config
 
 
+def salvar_config_atomico(caminho: Path, config: dict[str, Any]) -> None:
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = caminho.with_suffix(caminho.suffix + ".tmp")
+    with tmp_path.open("w", encoding="utf-8") as f:
+        json.dump(config, f, indent=4, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, caminho)
+
+
 def validar_config(
     config: dict[str, Any],
     contas: list[ContaConfig],
@@ -219,9 +230,16 @@ def validar_config(
             )
 
 
-def montar_contas(config: dict[str, Any]) -> list[ContaConfig]:
+def montar_contas(
+    config: dict[str, Any], incluir_pausadas: bool = False
+) -> list[ContaConfig]:
     contas: list[ContaConfig] = []
     vistas: set[str] = set()
+    pausadas = {
+        str(u).strip()
+        for u in config.get("contas_pausadas", [])
+        if isinstance(u, str) and u.strip()
+    }
 
     senha_padrao = str(config.get("senha_padrao", ""))
     prefixo = str(config.get("prefixo_usuario", "")).strip()
@@ -230,7 +248,7 @@ def montar_contas(config: dict[str, Any]) -> list[ContaConfig]:
     if prefixo:
         nomes = [prefixo] + [f"{prefixo}{n}" for n in range(1, total_numericas + 1)]
         for nome in nomes:
-            if nome not in vistas:
+            if nome not in vistas and (incluir_pausadas or nome not in pausadas):
                 contas.append(ContaConfig(usuario=nome, senha=senha_padrao))
                 vistas.add(nome)
 
@@ -244,7 +262,7 @@ def montar_contas(config: dict[str, Any]) -> list[ContaConfig]:
         else:
             continue
 
-        if nome and nome not in vistas:
+        if nome and nome not in vistas and (incluir_pausadas or nome not in pausadas):
             contas.append(ContaConfig(usuario=nome, senha=senha))
             vistas.add(nome)
 
@@ -1169,6 +1187,22 @@ def criar_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Não aguarda ENTER ao finalizar (útil em agendamentos).",
     )
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Abre o painel web local para gerenciar contas, agendamento e logs.",
+    )
+    parser.add_argument(
+        "--porta",
+        type=int,
+        default=8765,
+        help="Porta local usada pelo painel web (--ui). Padrão: 8765.",
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Não abre o navegador automaticamente ao iniciar o painel (--ui).",
+    )
     return parser
 
 
@@ -1181,6 +1215,25 @@ def main() -> None:
 
     parser = criar_parser()
     args = parser.parse_args()
+
+    abrir_ui = args.ui or (getattr(sys, "frozen", False) and len(sys.argv) == 1)
+    if abrir_ui:
+        from web_ui import iniciar_painel
+
+        config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG_PATH
+        status_path = (
+            Path(args.status_file).resolve()
+            if getattr(args, "status_file", None)
+            else DEFAULT_STATUS_PATH
+        )
+        iniciar_painel(
+            config_path=config_path,
+            status_path=status_path,
+            porta=args.porta,
+            abrir_navegador=not args.no_browser,
+        )
+        sys.exit(0)
+
     codigo = 0
     try:
         codigo = asyncio.run(executar_rotina(args))
