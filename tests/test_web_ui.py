@@ -8,6 +8,7 @@ import types
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -171,14 +172,20 @@ class TestWebUI(unittest.TestCase):
             if "/XML" in cmd:
                 return MagicMock(
                     returncode=0,
-                    stdout=b"<StartBoundary>2026-12-01T08:30:00</StartBoundary>",
+                    stdout=(
+                        b"<StartBoundary>2026-12-02T08:30:00</StartBoundary>"
+                        b"<StartBoundary>2026-12-01T20:30:00</StartBoundary>"
+                    ),
                     stderr=b"",
                 )
             return MagicMock(
                 returncode=0,
-                stdout="Hora de Início: 08:30:00\nPróxima Execução: 01/12/2026 20:30:00\n".encode(
-                    "cp850"
-                ),
+                stdout=(
+                    "Hora de Início: 08:30:00\n"
+                    "Próxima Execução: 01/12/2026 20:30:00\n"
+                    "Hora de Início: 20:30:00\n"
+                    "Próxima Execução: 01/12/2026 20:30:00\n"
+                ).encode("cp850"),
                 stderr=b"",
             )
 
@@ -189,16 +196,36 @@ class TestWebUI(unittest.TestCase):
             code, data = self._req("POST", "/api/schedule", {"hora_inicial": "08:30"})
             self.assertEqual(code, 200)
             self.assertTrue(data["ativo"])
+            self.assertEqual(data["hora_inicial"], "08:30")
             self.assertEqual(data["horarios"], ["08:30", "20:30"])
             self.assertEqual(len(xml_capturado), 1)
-            self.assertIn("<Interval>PT12H</Interval>", xml_capturado[0])
+            self.assertEqual(xml_capturado[0].count("<CalendarTrigger>"), 2)
+            self.assertNotIn("<Repetition>", xml_capturado[0])
             self.assertIn("T08:30:00</StartBoundary>", xml_capturado[0])
+            self.assertIn("T20:30:00</StartBoundary>", xml_capturado[0])
             self.assertIn("<LogonType>InteractiveToken</LogonType>", xml_capturado[0])
             args_create = run_mock.call_args_list[0][0][0]
             self.assertIn("/XML", args_create)
 
+            # Consulta com 2 gatilhos não deve sobrescrever hora_inicial com o 2º gatilho (20:30)
+            code_get, data_get = self._req("GET", "/api/schedule")
+            self.assertEqual(code_get, 200)
+            self.assertEqual(data_get["hora_inicial"], "08:30")
+            self.assertEqual(data_get["horarios"], ["08:30", "20:30"])
+
             code_del, _ = self._req("DELETE", "/api/schedule")
             self.assertEqual(code_del, 200)
+
+    def test_xml_tarefa_12h_apos_primeiro_horario_agenda_segundo_no_mesmo_dia(self) -> None:
+        # Atualiza às 06:37 para 06:30 / 18:30 -> 06:30 vai para amanhã, 18:30 fica para HOJE!
+        agora = datetime(2026, 12, 2, 6, 37, 43)
+        xml = web_ui._gerar_xml_tarefa_12h(
+            "06:30", self.config_path, self.status_path, agora=agora
+        )
+        self.assertIn("<StartBoundary>2026-12-03T06:30:00</StartBoundary>", xml)
+        self.assertIn("<StartBoundary>2026-12-02T18:30:00</StartBoundary>", xml)
+        self.assertEqual(xml.count("<CalendarTrigger>"), 2)
+        self.assertNotIn("<Repetition>", xml)
 
     def test_screenshots_bloqueia_path_traversal(self) -> None:
         req = urllib.request.Request(self.base_url + "/api/screenshots/..%2Fbot_aureum.py")

@@ -153,6 +153,26 @@ class TestStatusAndCooldowns(unittest.TestCase):
         }
         self.assertFalse(bot.votos_em_cooldown(reg_aware, agora_naive, 11, 2))
 
+    def test_votos_proximo_em_respeita_menor_cooldown_do_site(self) -> None:
+        agora = datetime(2026, 12, 2, 13, 4, 0)
+        # Votou 1 topsite às 13:04 (11h59m), mas o outro já estava com 5h27m restantes (18:31)
+        reg = {
+            "roleta": True,
+            "roleta_em": agora.isoformat(),
+            "votos_cooldown": 2,
+            "votos_em": agora.isoformat(),
+            "votos_proximo_em": (agora + timedelta(hours=5, minutes=27)).isoformat(),
+        }
+        restante = bot.tempo_restante_votos(reg, agora, 11, 2)
+        self.assertEqual(restante, timedelta(hours=5, minutes=27))
+        self.assertTrue(bot.votos_em_cooldown(reg, agora + timedelta(hours=5), 11, 2))
+        # Às 19:00 o outro topsite já liberou, então NÃO pode pular a conta!
+        self.assertFalse(bot.votos_em_cooldown(reg, datetime(2026, 12, 2, 19, 0, 0), 11, 2))
+
+    def test_extrair_cooldowns_segundos(self) -> None:
+        texto = "TOP RAGNAROK BR\n06:05:46\nAGUARDANDO COOLDOWN\nTOP RAGNAROK ORG\n11:59:55\n99:99:99"
+        self.assertEqual(bot._extrair_cooldowns_segundos(texto), [6 * 3600 + 5 * 60 + 46, 11 * 3600 + 59 * 60 + 55])
+
     def test_calcular_proximo_ciclo_segundos(self) -> None:
         agora = datetime(2026, 12, 1, 10, 0, 0)
         contas = [bot.ContaConfig("u1", "pw")]
@@ -228,7 +248,11 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
             status_path = Path(td) / "status.json"
             with (
                 patch.object(bot, "fazer_login", new=AsyncMock()),
-                patch.object(bot, "executar_votacao", new=AsyncMock(return_value=(False, 1))),
+                patch.object(
+                    bot,
+                    "executar_votacao",
+                    new=AsyncMock(return_value=bot.ResultadoVotacao(ok=False, cooldowns=1, cliques=1)),
+                ),
                 patch.object(bot, "salvar_screenshot_erro", new=AsyncMock()),
             ):
                 res = await bot.processar_conta(
@@ -332,9 +356,10 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
             "timeout_confirmacao_voto_s": 10,
         }
         with patch.object(bot.asyncio, "sleep", new=AsyncMock()):
-            ok, cd = await bot.executar_votacao(context, page, "u1", fast_cfg, MagicMock())
-        self.assertTrue(ok)
-        self.assertEqual(cd, 2)
+            res_voto = await bot.executar_votacao(context, page, "u1", fast_cfg, MagicMock())
+        self.assertTrue(res_voto.ok)
+        self.assertEqual(res_voto.cooldowns, 2)
+        self.assertEqual(res_voto.cliques, 2)
         self.assertEqual(botoes_loc.first.click.await_count, 2)
         # Aba do topsite só é fechada uma vez, após confirmar os cooldowns
         popup_tab.close.assert_awaited_once()
@@ -346,9 +371,123 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
             patch.object(bot.asyncio, "sleep", new=AsyncMock()),
             patch.object(bot.time, "monotonic", side_effect=lambda: next(tempos, 100.0)),
         ):
-            ok2, cd2 = await bot.executar_votacao(context, page, "u1", fast_cfg, MagicMock())
-        self.assertFalse(ok2)
-        self.assertEqual(cd2, 1)
+            res_voto2 = await bot.executar_votacao(context, page, "u1", fast_cfg, MagicMock())
+        self.assertFalse(res_voto2.ok)
+        self.assertEqual(res_voto2.cooldowns, 1)
+
+    async def test_executar_votacao_aguarda_cooldown_curto_e_vota(self) -> None:
+        context = MagicMock()
+        page = MagicMock()
+        context.pages = [page]
+        page.is_closed.return_value = False
+        page.wait_for_load_state = AsyncMock()
+        page.wait_for_function = AsyncMock()
+        page.mouse.wheel = AsyncMock()
+        page.bring_to_front = AsyncMock()
+        page.reload = AsyncMock()
+
+        # Chegou 40s antes de expirar o cooldown de 12h:
+        # 1) Tela mostra 2 cooldowns curtos (00:00:40 e 00:00:42)
+        # 2) Durante a espera curta, o botão vira VOTAR AGORA
+        # 3) Após clicar ambos, ambos entram em 11:59:55
+        telas = [
+            "00:00:40\nAGUARDANDO COOLDOWN\n00:00:42\nAGUARDANDO COOLDOWN",
+            "VOTAR AGORA\nVOTAR AGORA",
+            "11:59:55\nAGUARDANDO COOLDOWN\n11:59:57\nAGUARDANDO COOLDOWN",
+        ]
+
+        async def fake_inner_text(_sel: str) -> str:
+            return telas.pop(0) if telas else "11:59:55\nAGUARDANDO COOLDOWN\n11:59:57\nAGUARDANDO COOLDOWN"
+
+        page.inner_text = fake_inner_text
+
+        link_loc = MagicMock()
+        link_loc.first.click = AsyncMock()
+
+        # Antes da espera: 0 botões disponíveis; depois da espera: 2 botões -> 1 -> 0
+        counts = [0, 2, 1, 0]
+        botoes_loc = MagicMock()
+
+        async def fake_count() -> int:
+            return counts.pop(0) if counts else 0
+
+        botoes_loc.count = fake_count
+        botoes_loc.first.scroll_into_view_if_needed = AsyncMock()
+        botoes_loc.first.click = AsyncMock()
+
+        btn_parent = MagicMock()
+        btn_parent.filter.return_value = botoes_loc
+        page.locator.side_effect = lambda sel: link_loc if "Votar" in sel else btn_parent
+
+        cfg = {
+            **bot.DEFAULT_CONFIG,
+            "espera_confirmacao_voto_s": 0,
+            "timeout_confirmacao_voto_s": 30,
+            "espera_max_cooldown_curto_s": 180,
+        }
+        relogio = [0.0]
+
+        async def fake_sleep(seg: float) -> None:
+            relogio[0] += seg
+
+        with (
+            patch.object(bot.asyncio, "sleep", side_effect=fake_sleep),
+            patch.object(bot.time, "monotonic", side_effect=lambda: relogio[0]),
+        ):
+            res = await bot.executar_votacao(context, page, "u1", cfg, MagicMock())
+
+        self.assertTrue(res.ok)
+        self.assertEqual(res.cooldowns, 2)
+        self.assertEqual(res.cliques, 2)
+        self.assertEqual(res.menor_cooldown_s, 11 * 3600 + 59 * 60 + 55)
+        self.assertEqual(botoes_loc.first.click.await_count, 2)
+
+    async def test_processar_conta_salva_votos_proximo_em_parcial(self) -> None:
+        browser, _, _ = self._mock_browser()
+        conta = bot.ContaConfig("u1", "pw")
+        logger = MagicMock()
+        status: dict[str, object] = {}
+        agora_fixo = datetime(2026, 12, 2, 13, 4, 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            status_path = Path(td) / "status.json"
+            with (
+                patch.object(bot, "obter_agora", return_value=agora_fixo),
+                patch.object(bot, "fazer_login", new=AsyncMock()),
+                patch.object(bot, "executar_roleta", new=AsyncMock(return_value=True)),
+                patch.object(
+                    bot,
+                    "executar_votacao",
+                    new=AsyncMock(
+                        return_value=bot.ResultadoVotacao(
+                            ok=True,
+                            cooldowns=2,
+                            cliques=1,
+                            menor_cooldown_s=5 * 3600 + 27 * 60,
+                        )
+                    ),
+                ),
+            ):
+                res = await bot.processar_conta(
+                    browser=browser,
+                    conta=conta,
+                    status=status,
+                    status_path=status_path,
+                    status_lock=asyncio.Lock(),
+                    config=bot.DEFAULT_CONFIG,
+                    args=_make_args(),
+                    logger=logger,
+                    tentativa_num=1,
+                )
+
+        self.assertEqual(res.status, "OK")
+        self.assertIn("05:27:00", res.detalhe)
+        reg = status["u1"]
+        self.assertIsInstance(reg, dict)
+        self.assertEqual(
+            reg["votos_proximo_em"],
+            (agora_fixo + timedelta(hours=5, minutes=27)).isoformat(),
+        )
 
     async def test_fazer_login_trata_rate_limit_muitas_tentativas(self) -> None:
         page = MagicMock()

@@ -21,6 +21,7 @@
     "timeout_ms": 15000,
     "timeout_confirmacao_voto_s": 60,
     "espera_confirmacao_voto_s": 4,
+    "espera_max_cooldown_curto_s": 180,
     "intervalo_entre_contas_s": 8,
     "espera_rate_limit_s": 65,
     "timezone": "America/Sao_Paulo",

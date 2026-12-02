@@ -33,6 +33,7 @@ DEFAULT_STATUS_PATH = BASE_DIR / "status_contas.json"
 LOGS_DIR = BASE_DIR / "logs"
 SCREENSHOTS_DIR = BASE_DIR / "screenshots"
 PADRAO_VOTAR = re.compile(r"votar\s+agora", re.IGNORECASE)
+PADRAO_TIMER_COOLDOWN = re.compile(r"\b(\d{1,2}):(\d{2}):(\d{2})\b")
 PADRAO_RATE_LIMIT = re.compile(
     r"muitas\s+tentativas|too\s+many\s+(attempts|requests)", re.IGNORECASE
 )
@@ -57,6 +58,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "timeout_ms": 15000,
     "timeout_confirmacao_voto_s": 60,
     "espera_confirmacao_voto_s": 4,
+    "espera_max_cooldown_curto_s": 180,
     "intervalo_entre_contas_s": 8,
     "espera_rate_limit_s": 65,
     "timezone": "",
@@ -82,6 +84,14 @@ class ResultadoConta:
     votos_ignorados: bool = False
     tentativas: int = 0
     detalhe: str = ""
+
+
+@dataclass(frozen=True)
+class ResultadoVotacao:
+    ok: bool
+    cooldowns: int
+    cliques: int = 0
+    menor_cooldown_s: int | None = None
 
 
 def obter_agora(
@@ -219,6 +229,8 @@ def validar_config(
         raise ValueError("'espera_confirmacao_voto_s' não pode ser negativo.")
     if float(config.get("timeout_confirmacao_voto_s", 60)) < 5:
         raise ValueError("'timeout_confirmacao_voto_s' deve ser de pelo menos 5 segundos.")
+    if float(config.get("espera_max_cooldown_curto_s", 180)) < 0:
+        raise ValueError("'espera_max_cooldown_curto_s' não pode ser negativo.")
     if float(config.get("intervalo_entre_contas_s", 8)) < 0:
         raise ValueError("'intervalo_entre_contas_s' não pode ser negativo.")
     if float(config.get("espera_rate_limit_s", 65)) < 5:
@@ -329,14 +341,10 @@ def votos_em_cooldown(
     cooldown_horas: float,
     votos_esperados: int,
 ) -> bool:
-    if not registro:
-        return False
-    dt = _parse_iso(registro.get("votos_em"))
-    if dt is None and int(registro.get("votos_cooldown", 0)) >= votos_esperados:
-        dt = _parse_iso(registro.get("concluida_em"))
-    if dt is None:
-        return False
-    return (agora - _normalizar_dt(dt, agora)) < timedelta(hours=cooldown_horas)
+    return (
+        tempo_restante_votos(registro, agora, cooldown_horas, votos_esperados)
+        is not None
+    )
 
 
 def tempo_restante_votos(
@@ -347,12 +355,22 @@ def tempo_restante_votos(
 ) -> timedelta | None:
     if not registro:
         return None
-    dt = _parse_iso(registro.get("votos_em"))
-    if dt is None and int(registro.get("votos_cooldown", 0)) >= votos_esperados:
-        dt = _parse_iso(registro.get("concluida_em"))
-    if dt is None:
+    dt_votos = _parse_iso(registro.get("votos_em"))
+    if dt_votos is None and int(registro.get("votos_cooldown", 0)) >= votos_esperados:
+        dt_votos = _parse_iso(registro.get("concluida_em"))
+    dt_proximo = _parse_iso(registro.get("votos_proximo_em"))
+
+    candidatos: list[datetime] = []
+    if dt_votos is not None:
+        candidatos.append(_normalizar_dt(dt_votos, agora) + timedelta(hours=cooldown_horas))
+    if dt_proximo is not None:
+        candidatos.append(_normalizar_dt(dt_proximo, agora))
+
+    if not candidatos:
         return None
-    restante = timedelta(hours=cooldown_horas) - (agora - _normalizar_dt(dt, agora))
+
+    alvo = min(candidatos)
+    restante = alvo - agora
     return restante if restante.total_seconds() > 0 else None
 
 
@@ -634,50 +652,70 @@ def _voto_em_andamento(texto_upper: str) -> bool:
     )
 
 
+def _extrair_cooldowns_segundos(texto_pagina: str) -> list[int]:
+    """Extrai contadores HH:MM:SS válidos exibidos nos cards de votação."""
+    tempos: list[int] = []
+    for h_str, m_str, s_str in PADRAO_TIMER_COOLDOWN.findall(texto_pagina):
+        hh, mm, ss = int(h_str), int(m_str), int(s_str)
+        if 0 <= hh <= 24 and 0 <= mm < 60 and 0 <= ss < 60:
+            tempos.append(hh * 3600 + mm * 60 + ss)
+    return tempos
+
+
+def _formatar_segundos_hms(segundos: int) -> str:
+    segundos = max(0, int(segundos))
+    horas, resto = divmod(segundos, 3600)
+    minutos, segs = divmod(resto, 60)
+    return f"{horas:02d}:{minutos:02d}:{segs:02d}"
+
+
 async def executar_votacao(
     context: BrowserContext,
     page: Page,
     usuario: str,
     config: dict[str, Any],
     logger: logging.Logger,
-) -> tuple[bool, int]:
+) -> ResultadoVotacao:
     timeout_ms = int(config["timeout_ms"])
     votos_esperados = int(config["votos_esperados"])
     espera_confirmacao = float(config.get("espera_confirmacao_voto_s", 4))
     timeout_confirmacao = float(config.get("timeout_confirmacao_voto_s", 60))
+    espera_max_cooldown_curto = float(config.get("espera_max_cooldown_curto_s", 180))
+
+    async def _aguardar_cards_votacao() -> None:
+        await page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+        try:
+            await page.wait_for_load_state("networkidle", timeout=8000)
+        except PlaywrightTimeoutError:
+            pass
+        try:
+            await page.wait_for_function(
+                """(esperados) => {
+                    const t = document.body.innerText.toUpperCase();
+                    const votar = (t.match(/VOTAR\\s+AGORA/g) || []).length;
+                    const cd = (t.match(/AGUARDANDO\\s+COOLDOWN/g) || []).length;
+                    const andam = (t.match(/AGUARDANDO\\s+VOTA[ÇC][ÃA]O|VOTO\\s+CONTABILIZADO/g) || []).length;
+                    return (votar + cd + andam) >= esperados;
+                }""",
+                arg=votos_esperados,
+                timeout=10000,
+            )
+        except PlaywrightTimeoutError:
+            pass
+        await asyncio.sleep(1.5)
+        await page.mouse.wheel(0, 400)
+        await asyncio.sleep(0.8)
 
     link_votar = page.locator("a:has-text('Votar')").first
     await link_votar.click(force=True)
-    await page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
-    try:
-        await page.wait_for_load_state("networkidle", timeout=8000)
-    except PlaywrightTimeoutError:
-        pass
-
-    try:
-        await page.wait_for_function(
-            """() => {
-                const t = document.body.innerText.toUpperCase();
-                return t.includes('VOTAR AGORA')
-                    || t.includes('AGUARDANDO COOLDOWN')
-                    || t.includes('AGUARDANDO VOTAÇÃO')
-                    || t.includes('AGUARDANDO VOTACAO')
-                    || t.includes('VOTO CONTABILIZADO');
-            }""",
-            timeout=10000,
-        )
-    except PlaywrightTimeoutError:
-        pass
-
-    await asyncio.sleep(1.5)
-    await page.mouse.wheel(0, 400)
-    await asyncio.sleep(0.8)
+    await _aguardar_cards_votacao()
 
     max_cliques = max(4, votos_esperados * 2)
     cliques = 0
 
-    async def _clicar_votos_disponiveis() -> None:
+    async def _clicar_votos_disponiveis() -> int:
         nonlocal cliques
+        cliques_antes = cliques
         while cliques < max_cliques:
             await page.bring_to_front()
             botoes_disponiveis = page.locator("button, a").filter(has_text=PADRAO_VOTAR)
@@ -692,6 +730,7 @@ async def executar_votacao(
             # Mantém as abas dos topsites abertas enquanto os votos são contabilizados
             await asyncio.sleep(2.5)
             await page.bring_to_front()
+        return cliques - cliques_antes
 
     await _clicar_votos_disponiveis()
 
@@ -705,6 +744,8 @@ async def executar_votacao(
     limite = time.monotonic() + timeout_confirmacao
     ultimo_status_log: tuple[int, bool, bool] | None = None
     cooldowns_na_tela = 0
+    menor_cooldown_s: int | None = None
+    esperas_curtas = 0
     confirmado = False
 
     while True:
@@ -715,10 +756,59 @@ async def executar_votacao(
         em_andamento = _voto_em_andamento(texto_pagina)
 
         if not tem_votar and not em_andamento and cooldowns_na_tela >= votos_esperados:
+            timers = _extrair_cooldowns_segundos(texto_pagina)
+            menor_cd = min(timers) if timers else None
+
+            if (
+                menor_cd is not None
+                and espera_max_cooldown_curto > 0
+                and 0 <= menor_cd <= espera_max_cooldown_curto
+                and esperas_curtas < votos_esperados
+                and cliques < max_cliques
+            ):
+                esperas_curtas += 1
+                logger.info(
+                    "[%s] Cooldown prestes a expirar (%s). Aguardando liberar para votar...",
+                    usuario,
+                    _formatar_segundos_hms(menor_cd),
+                )
+                alvo_espera = time.monotonic() + menor_cd + 3.0
+                liberou = False
+                while time.monotonic() < alvo_espera:
+                    await asyncio.sleep(min(2.0, max(0.5, alvo_espera - time.monotonic())))
+                    await page.bring_to_front()
+                    if "VOTAR AGORA" in (await page.inner_text("body")).upper():
+                        liberou = True
+                        break
+
+                if not liberou:
+                    logger.info(
+                        "[%s] Recarregando página de votação após zerar cooldown curto...",
+                        usuario,
+                    )
+                    try:
+                        await page.reload(wait_until="domcontentloaded", timeout=timeout_ms)
+                        await _aguardar_cards_votacao()
+                    except Exception as erro_reload:
+                        logger.warning(
+                            "[%s] Aviso ao recarregar página de votação: %s",
+                            usuario,
+                            erro_reload,
+                        )
+
+                novos_cliques = await _clicar_votos_disponiveis()
+                if novos_cliques > 0:
+                    limite = time.monotonic() + timeout_confirmacao
+                    ultimo_status_log = None
+                continue
+
+            menor_cooldown_s = menor_cd
             confirmado = True
             break
 
         if time.monotonic() >= limite:
+            timers = _extrair_cooldowns_segundos(texto_pagina)
+            menor_cooldown_s = min(timers) if timers else None
             break
 
         # Se um botão voltar para 'VOTAR AGORA' durante a espera, tenta clicar novamente
@@ -740,7 +830,7 @@ async def executar_votacao(
 
         await asyncio.sleep(1.5)
 
-    if confirmado and espera_confirmacao > 0:
+    if confirmado and cliques > 0 and espera_confirmacao > 0:
         logger.info(
             "[%s] Cooldowns exibidos (%d/%d). Aguardando %.0fs finais antes de fechar...",
             usuario,
@@ -753,10 +843,32 @@ async def executar_votacao(
     await fechar_abas_extras(context, page)
 
     if confirmado:
-        logger.info(
-            "[%s] Confirmado: %d cooldowns ativos na tela!", usuario, cooldowns_na_tela
+        if cliques == 0 and menor_cooldown_s is not None:
+            logger.info(
+                "[%s] Todos os %d votos já estavam em cooldown no site (menor restante: %s).",
+                usuario,
+                cooldowns_na_tela,
+                _formatar_segundos_hms(menor_cooldown_s),
+            )
+        elif menor_cooldown_s is not None:
+            logger.info(
+                "[%s] Confirmado: %d cooldowns ativos na tela (menor restante: %s)!",
+                usuario,
+                cooldowns_na_tela,
+                _formatar_segundos_hms(menor_cooldown_s),
+            )
+        else:
+            logger.info(
+                "[%s] Confirmado: %d cooldowns ativos na tela!",
+                usuario,
+                cooldowns_na_tela,
+            )
+        return ResultadoVotacao(
+            ok=True,
+            cooldowns=cooldowns_na_tela,
+            cliques=cliques,
+            menor_cooldown_s=menor_cooldown_s,
         )
-        return True, cooldowns_na_tela
 
     logger.warning(
         "[%s] Tempo limite de %.0fs atingido: cooldowns confirmados = %d (esperado >= %d).",
@@ -765,7 +877,12 @@ async def executar_votacao(
         cooldowns_na_tela,
         votos_esperados,
     )
-    return False, cooldowns_na_tela
+    return ResultadoVotacao(
+        ok=False,
+        cooldowns=cooldowns_na_tela,
+        cliques=cliques,
+        menor_cooldown_s=menor_cooldown_s,
+    )
 
 
 async def atualizar_registro_status(
@@ -776,10 +893,13 @@ async def atualizar_registro_status(
     roleta_ok: bool | None = None,
     votos_ok: bool | None = None,
     votos_cooldown: int | None = None,
+    menor_cooldown_s: int | None = None,
+    cooldown_votos_horas: float | None = None,
     agora: datetime | None = None,
 ) -> None:
     async with lock:
-        agora_iso = (agora or datetime.now()).isoformat()
+        agora_ref = agora or datetime.now()
+        agora_iso = agora_ref.isoformat()
         reg = dict(status.get(usuario, {}))
         if roleta_ok:
             reg["roleta"] = True
@@ -787,6 +907,16 @@ async def atualizar_registro_status(
         if votos_ok:
             reg["votos_cooldown"] = votos_cooldown if votos_cooldown is not None else 2
             reg["votos_em"] = agora_iso
+            if menor_cooldown_s is not None and menor_cooldown_s >= 0:
+                limite_site = agora_ref + timedelta(seconds=menor_cooldown_s)
+                if cooldown_votos_horas is not None:
+                    limite_cfg = agora_ref + timedelta(hours=cooldown_votos_horas)
+                    proximo_dt = min(limite_cfg, limite_site)
+                else:
+                    proximo_dt = limite_site
+                reg["votos_proximo_em"] = proximo_dt.isoformat()
+            else:
+                reg.pop("votos_proximo_em", None)
         if reg.get("roleta") and (votos_ok or reg.get("votos_em")):
             reg["concluida_em"] = agora_iso
         status[usuario] = reg
@@ -857,6 +987,7 @@ async def processar_conta(
 
     roleta_ok = not precisa_roleta
     votos_ok = not precisa_votos
+    res_voto: ResultadoVotacao | None = None
     erros: list[str] = []
 
     try:
@@ -895,9 +1026,11 @@ async def processar_conta(
 
         if precisa_votos:
             try:
-                votos_ok, qtd_cooldowns = await executar_votacao(
+                res_voto = await executar_votacao(
                     context, page, conta.usuario, config, logger
                 )
+                votos_ok = res_voto.ok
+                qtd_cooldowns = res_voto.cooldowns
                 if votos_ok:
                     await atualizar_registro_status(
                         status,
@@ -906,6 +1039,8 @@ async def processar_conta(
                         conta.usuario,
                         votos_ok=True,
                         votos_cooldown=qtd_cooldowns,
+                        menor_cooldown_s=res_voto.menor_cooldown_s,
+                        cooldown_votos_horas=cooldown_h,
                         agora=obter_agora(config),
                     )
                 else:
@@ -920,6 +1055,21 @@ async def processar_conta(
 
         tudo_ok = roleta_ok and votos_ok
         if tudo_ok:
+            detalhe_ok = "Concluída"
+            if precisa_votos and res_voto is not None:
+                if res_voto.cliques == 0 and res_voto.menor_cooldown_s is not None:
+                    detalhe_ok = (
+                        "Já em cooldown no site "
+                        f"({_formatar_segundos_hms(res_voto.menor_cooldown_s)})"
+                    )
+                elif (
+                    res_voto.menor_cooldown_s is not None
+                    and res_voto.menor_cooldown_s < (cooldown_h * 3600 - 60)
+                ):
+                    detalhe_ok = (
+                        "Concluída "
+                        f"(próximo voto em {_formatar_segundos_hms(res_voto.menor_cooldown_s)})"
+                    )
             logger.info("[%s] Conta concluída e salva com sucesso!", conta.usuario)
             return ResultadoConta(
                 usuario=conta.usuario,
@@ -929,7 +1079,7 @@ async def processar_conta(
                 roleta_ignorada=args.so_votos,
                 votos_ignorados=args.so_roleta,
                 tentativas=tentativa_num,
-                detalhe="Concluída",
+                detalhe=detalhe_ok,
             )
 
         alguma_executada_ok = (precisa_roleta and roleta_ok) or (precisa_votos and votos_ok)

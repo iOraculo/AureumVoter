@@ -310,6 +310,7 @@
         $("#cfg-votos-esp").value = cfg.votos_esperados ?? 2;
         $("#cfg-timeout-voto").value = cfg.timeout_confirmacao_voto_s ?? 60;
         $("#cfg-espera-voto").value = cfg.espera_confirmacao_voto_s ?? 4;
+        $("#cfg-espera-cd-curto").value = cfg.espera_max_cooldown_curto_s ?? 180;
         $("#cfg-intervalo-contas").value = cfg.intervalo_entre_contas_s ?? 8;
         $("#cfg-espera-rate-limit").value = cfg.espera_rate_limit_s ?? 65;
         $("#cfg-timezone").value = cfg.timezone || "";
@@ -664,6 +665,7 @@
                     votos_esperados: Number($("#cfg-votos-esp").value),
                     timeout_confirmacao_voto_s: Number($("#cfg-timeout-voto").value),
                     espera_confirmacao_voto_s: Number($("#cfg-espera-voto").value),
+                    espera_max_cooldown_curto_s: Number($("#cfg-espera-cd-curto").value),
                     intervalo_entre_contas_s: Number($("#cfg-intervalo-contas").value),
                     espera_rate_limit_s: Number($("#cfg-espera-rate-limit").value),
                     timezone: $("#cfg-timezone").value,

@@ -16,7 +16,7 @@ import threading
 import urllib.parse
 import webbrowser
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,6 +39,7 @@ CAMPOS_CONFIG_EDITAVEIS = (
     "timeout_ms",
     "timeout_confirmacao_voto_s",
     "espera_confirmacao_voto_s",
+    "espera_max_cooldown_curto_s",
     "intervalo_entre_contas_s",
     "espera_rate_limit_s",
     "timezone",
@@ -130,24 +131,40 @@ def _rodar_schtasks(args: list[str], timeout: int = 15) -> tuple[int, str, str]:
     )
 
 
+def _proximo_start_boundary(horario_hhmm: str, agora: datetime) -> str:
+    hh, mm = (int(p) for p in horario_hhmm.split(":"))
+    candidato = agora.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if candidato <= agora:
+        candidato += timedelta(days=1)
+    return candidato.strftime("%Y-%m-%dT%H:%M:00")
+
+
 def _gerar_xml_tarefa_12h(
-    hora_inicial: str, config_path: Path, status_path: Path
+    hora_inicial: str,
+    config_path: Path,
+    status_path: Path,
+    agora: datetime | None = None,
 ) -> str:
-    h1, _ = _calcular_horarios_12h(hora_inicial)
+    h1, h2 = _calcular_horarios_12h(hora_inicial)
     exe, args, workdir = _partes_comando_agendamento(config_path, status_path)
-    hoje_str = datetime.now().strftime("%Y-%m-%d")
+    ref = agora or datetime.now()
+    inicio_1 = _proximo_start_boundary(h1, ref)
+    inicio_2 = _proximo_start_boundary(h2, ref)
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Executa o AureumVoter automaticamente a cada 12 horas.</Description>
+    <Description>Executa o AureumVoter automaticamente duas vezes ao dia ({h1} e {h2}).</Description>
   </RegistrationInfo>
   <Triggers>
     <CalendarTrigger>
-      <Repetition>
-        <Interval>PT12H</Interval>
-        <StopAtDurationEnd>false</StopAtDurationEnd>
-      </Repetition>
-      <StartBoundary>{hoje_str}T{h1}:00</StartBoundary>
+      <StartBoundary>{inicio_1}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+    <CalendarTrigger>
+      <StartBoundary>{inicio_2}</StartBoundary>
       <Enabled>true</Enabled>
       <ScheduleByDay>
         <DaysInterval>1</DaysInterval>
@@ -217,17 +234,21 @@ def consultar_agendamento(
 
     base["ativo"] = True
 
-    # Extrai o horário de início de forma independente de idioma via /XML
+    # Extrai os horários de início de forma independente de idioma via /XML
+    horarios_via_xml = False
     try:
         rc_xml, saida_xml, _ = _rodar_schtasks(
             ["/Query", "/TN", NOME_TAREFA_WINDOWS, "/XML"], timeout=10
         )
         if rc_xml == 0:
-            m_xml = re.search(r"<StartBoundary>[^<]*T(\d{2}):(\d{2})", saida_xml)
-            if m_xml:
-                h_ini, h_seg = _calcular_horarios_12h(f"{m_xml.group(1)}:{m_xml.group(2)}")
+            matches_xml = re.findall(r"<StartBoundary>[^<]*T(\d{2}):(\d{2})", saida_xml)
+            if matches_xml:
+                h_ini, h_seg = _calcular_horarios_12h(
+                    f"{matches_xml[0][0]}:{matches_xml[0][1]}"
+                )
                 base["hora_inicial"] = h_ini
                 base["horarios"] = [h_ini, h_seg]
+                horarios_via_xml = True
     except Exception:
         pass
 
@@ -237,7 +258,10 @@ def consultar_agendamento(
         chave, valor = linha.split(":", 1)
         chave_norm = chave.strip().lower()
         valor_limpo = valor.strip()
-        if any(k in chave_norm for k in ("hora de início", "hora de inicio", "start time")):
+        if (
+            not horarios_via_xml
+            and any(k in chave_norm for k in ("hora de início", "hora de inicio", "start time"))
+        ):
             m = re.search(r"(\d{1,2}):(\d{2})", valor_limpo)
             if m:
                 hh = int(m.group(1))
@@ -246,10 +270,15 @@ def consultar_agendamento(
                     h_ini, h_seg = _calcular_horarios_12h(f"{hh:02d}:{mm:02d}")
                     base["hora_inicial"] = h_ini
                     base["horarios"] = [h_ini, h_seg]
+                    horarios_via_xml = True
         elif any(k in chave_norm for k in ("próxima execução", "proxima execucao", "next run time")):
-            base["proxima_execucao"] = valor_limpo
+            if not base["proxima_execucao"] or base["proxima_execucao"].upper() == "N/A":
+                if valor_limpo:
+                    base["proxima_execucao"] = valor_limpo
         elif any(k in chave_norm for k in ("última execução", "ultima execucao", "last run time")):
-            base["ultima_execucao"] = valor_limpo
+            if not base["ultima_execucao"] or base["ultima_execucao"].upper() == "N/A":
+                if valor_limpo:
+                    base["ultima_execucao"] = valor_limpo
 
     return base
 
@@ -660,6 +689,10 @@ class PainelApp:
             if "espera_confirmacao_voto_s" in payload:
                 cfg_bruto["espera_confirmacao_voto_s"] = float(
                     payload["espera_confirmacao_voto_s"]
+                )
+            if "espera_max_cooldown_curto_s" in payload:
+                cfg_bruto["espera_max_cooldown_curto_s"] = float(
+                    payload["espera_max_cooldown_curto_s"]
                 )
             if "intervalo_entre_contas_s" in payload:
                 cfg_bruto["intervalo_entre_contas_s"] = float(
