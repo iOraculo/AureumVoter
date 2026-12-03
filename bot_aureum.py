@@ -939,20 +939,33 @@ async def processar_conta(
     agora = obter_agora(config)
     cooldown_h = float(config["cooldown_votos_horas"])
     votos_esp = int(config["votos_esperados"])
+    espera_cd_curto = float(config.get("espera_max_cooldown_curto_s", 180))
     reg_atual = status.get(conta.usuario)
 
     precisa_roleta = not args.so_votos and (
         args.forcar or not roleta_concluida_hoje(reg_atual, agora)
     )
-    precisa_votos = not args.so_roleta and (
-        args.forcar or not votos_em_cooldown(reg_atual, agora, cooldown_h, votos_esp)
+    restante_votos = tempo_restante_votos(reg_atual, agora, cooldown_h, votos_esp)
+    voto_liberado_ou_iminente = restante_votos is None or (
+        espera_cd_curto > 0 and restante_votos.total_seconds() <= espera_cd_curto
     )
+    precisa_votos = not args.so_roleta and (args.forcar or voto_liberado_ou_iminente)
 
     if not precisa_roleta and not precisa_votos:
-        logger.info(
-            "[%s] Pulando: roleta de hoje e cooldown de votos já concluídos.",
-            conta.usuario,
-        )
+        detalhe_pulo = "Já concluída neste turno"
+        if restante_votos is not None:
+            hms = _formatar_segundos_hms(int(restante_votos.total_seconds()))
+            logger.info(
+                "[%s] Pulando: roleta de hoje concluída e próximo voto em %s.",
+                conta.usuario,
+                hms,
+            )
+            detalhe_pulo = f"Próximo voto em {hms}"
+        else:
+            logger.info(
+                "[%s] Pulando: roleta de hoje e cooldown de votos já concluídos.",
+                conta.usuario,
+            )
         return ResultadoConta(
             usuario=conta.usuario,
             status="PULADA",
@@ -961,7 +974,7 @@ async def processar_conta(
             roleta_ignorada=args.so_votos,
             votos_ignorados=args.so_roleta,
             tentativas=0,
-            detalhe="Já concluída neste turno",
+            detalhe=detalhe_pulo,
         )
 
     logger.info(

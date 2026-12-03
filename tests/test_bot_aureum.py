@@ -489,6 +489,56 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
             (agora_fixo + timedelta(hours=5, minutes=27)).isoformat(),
         )
 
+    async def test_processar_conta_nao_pula_quando_cooldown_e_iminente(self) -> None:
+        browser, _, _ = self._mock_browser()
+        conta = bot.ContaConfig("u1", "pw")
+        logger = MagicMock()
+        agora_fixo = datetime(2026, 12, 3, 9, 10, 14)
+        # Faltam apenas 38s para votos_proximo_em (<= espera_max_cooldown_curto_s=180s)
+        status: dict[str, object] = {
+            "u1": {
+                "roleta": True,
+                "roleta_em": "2026-12-03T08:04:54",
+                "votos_cooldown": 2,
+                "votos_em": "2026-12-03T08:05:20",
+                "votos_proximo_em": "2026-12-03T09:10:52",
+            }
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            status_path = Path(td) / "status.json"
+            with (
+                patch.object(bot, "obter_agora", return_value=agora_fixo),
+                patch.object(bot, "fazer_login", new=AsyncMock()) as login_mock,
+                patch.object(
+                    bot,
+                    "executar_votacao",
+                    new=AsyncMock(
+                        return_value=bot.ResultadoVotacao(
+                            ok=True,
+                            cooldowns=2,
+                            cliques=1,
+                            menor_cooldown_s=10 * 3600 + 55 * 60,
+                        )
+                    ),
+                ) as voto_mock,
+            ):
+                res = await bot.processar_conta(
+                    browser=browser,
+                    conta=conta,
+                    status=status,
+                    status_path=status_path,
+                    status_lock=asyncio.Lock(),
+                    config=bot.DEFAULT_CONFIG,
+                    args=_make_args(),
+                    logger=logger,
+                    tentativa_num=1,
+                )
+
+        self.assertEqual(res.status, "OK")
+        login_mock.assert_awaited_once()
+        voto_mock.assert_awaited_once()
+
     async def test_fazer_login_trata_rate_limit_muitas_tentativas(self) -> None:
         page = MagicMock()
         page.goto = AsyncMock()
