@@ -37,6 +37,14 @@ PADRAO_TIMER_COOLDOWN = re.compile(r"\b(\d{1,2}):(\d{2}):(\d{2})\b")
 PADRAO_RATE_LIMIT = re.compile(
     r"muitas\s+tentativas|too\s+many\s+(attempts|requests)", re.IGNORECASE
 )
+PADRAO_ERRO_LOGIN_FATAL = re.compile(
+    r"usu[áa]rio\s+ou\s+senha\s+incorretos|conta\s+banida|banimento\s+tempor[áa]rio",
+    re.IGNORECASE,
+)
+PADRAO_ERRO_LOGIN_TEMP = re.compile(
+    r"sem\s+conex[ãa]o\s+com\s+o\s+servidor|erro\s+no\s+servidor",
+    re.IGNORECASE,
+)
 PADRAO_MINUTOS = re.compile(r"aguard[ae]\s+(\d+)\s*minuto", re.IGNORECASE)
 SENHAS_PLACEHOLDER = {"SUA_SENHA_AQUI", "SENHA_ESPECIFICA"}
 RECURSOS_BLOQUEADOS_HEADLESS = {"image", "media", "font"}
@@ -537,24 +545,33 @@ async def fazer_login(
     timeout_ms = int(config["timeout_ms"])
     espera_rate_limit = float(config.get("espera_rate_limit_s", 65))
     max_retentativas_rl = 2
+    url_base = str(config["url_base"]).rstrip("/")
+    url_login = url_base if url_base.endswith("/entrar") else f"{url_base}/entrar/"
 
     for tentativa_rl in range(max_retentativas_rl + 1):
         if rate_limiter is not None:
             await rate_limiter.aguardar_se_necessario(conta.usuario, logger)
 
         if tentativa_rl == 0:
-            await page.goto(
-                config["url_base"], wait_until="domcontentloaded", timeout=timeout_ms
+            resp = await page.goto(
+                url_login, wait_until="domcontentloaded", timeout=timeout_ms
             )
+            status_http = getattr(resp, "status", None)
+            if isinstance(status_http, int) and status_http >= 400 and url_login != url_base:
+                await page.goto(
+                    url_base, wait_until="domcontentloaded", timeout=timeout_ms
+                )
 
         alvo_inicial = page.locator(
-            "input[type='password'], a:has-text('Entrar'), button:has-text('Entrar')"
+            "input[type='password'], a:has-text('Entrar'):visible, button:has-text('Entrar'):visible"
         ).first
         await alvo_inicial.wait_for(state="visible", timeout=timeout_ms)
 
         campo_senha = page.locator("input[type='password']").first
         if not await campo_senha.is_visible():
-            botao_topo = page.locator("a:has-text('Entrar'), button:has-text('Entrar')").first
+            botao_topo = page.locator(
+                "a:has-text('Entrar'):visible, button:has-text('Entrar'):visible"
+            ).first
             await botao_topo.wait_for(state="visible", timeout=timeout_ms)
             await botao_topo.click()
             await campo_senha.wait_for(state="visible", timeout=timeout_ms)
@@ -604,6 +621,14 @@ async def fazer_login(
                 rate_limited = True
                 break
 
+            match_fatal = PADRAO_ERRO_LOGIN_FATAL.search(texto_tela)
+            if match_fatal:
+                raise RuntimeError(f"Site recusou login: {match_fatal.group(0)}.")
+
+            match_temp = PADRAO_ERRO_LOGIN_TEMP.search(texto_tela)
+            if match_temp:
+                raise RuntimeError(f"Erro temporário no site: {match_temp.group(0)}.")
+
             await asyncio.sleep(0.5)
 
         if logado:
@@ -626,8 +651,11 @@ async def executar_roleta(
     page: Page, usuario: str, config: dict[str, Any], logger: logging.Logger
 ) -> bool:
     timeout_ms = int(config["timeout_ms"])
-    link_roleta = page.locator("a:has-text('Roleta')").first
-    await link_roleta.click(force=True)
+    url_base = str(config["url_base"]).rstrip("/")
+    url_roleta = f"{url_base}/roleta/"
+    url_atual = str(getattr(page, "url", "") or "").lower()
+    if "/roleta" not in url_atual:
+        await page.goto(url_roleta, wait_until="domcontentloaded", timeout=timeout_ms)
     await page.wait_for_selector("#state-rou", state="visible", timeout=timeout_ms)
     await asyncio.sleep(1.0)
 
@@ -706,8 +734,11 @@ async def executar_votacao(
         await page.mouse.wheel(0, 400)
         await asyncio.sleep(0.8)
 
-    link_votar = page.locator("a:has-text('Votar')").first
-    await link_votar.click(force=True)
+    url_base = str(config["url_base"]).rstrip("/")
+    url_votar = f"{url_base}/votar/"
+    url_atual = str(getattr(page, "url", "") or "").lower()
+    if "/votar" not in url_atual:
+        await page.goto(url_votar, wait_until="domcontentloaded", timeout=timeout_ms)
     await _aguardar_cards_votacao()
 
     max_cliques = max(4, votos_esperados * 2)

@@ -312,6 +312,8 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
         context = MagicMock()
         page = MagicMock()
         context.pages = [page, popup_tab]
+        page.url = "https://aureumro.com/roleta/"
+        page.goto = AsyncMock()
         page.is_closed.return_value = False
         page.wait_for_load_state = AsyncMock()
         page.wait_for_function = AsyncMock()
@@ -361,6 +363,9 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_voto.cooldowns, 2)
         self.assertEqual(res_voto.cliques, 2)
         self.assertEqual(botoes_loc.first.click.await_count, 2)
+        page.goto.assert_awaited_with(
+            "https://aureumro.com/votar/", wait_until="domcontentloaded", timeout=15000
+        )
         # Aba do topsite só é fechada uma vez, após confirmar os cooldowns
         popup_tab.close.assert_awaited_once()
 
@@ -379,6 +384,8 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
         context = MagicMock()
         page = MagicMock()
         context.pages = [page]
+        page.url = "https://aureumro.com/roleta/"
+        page.goto = AsyncMock()
         page.is_closed.return_value = False
         page.wait_for_load_state = AsyncMock()
         page.wait_for_function = AsyncMock()
@@ -593,8 +600,47 @@ class TestAsyncFlows(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(botao_entrar.last.click.await_count, 2)
+        page.goto.assert_awaited_once_with(
+            "https://aureumro.com/entrar/", wait_until="domcontentloaded", timeout=15000
+        )
         reg_mock.assert_awaited_once_with(65.0)
         self.assertTrue(any(call.args == (65.0,) for call in sleep_mock.await_args_list))
+
+    async def test_fazer_login_falha_rapido_em_credenciais_invalidas(self) -> None:
+        page = MagicMock()
+        page.goto = AsyncMock(return_value=MagicMock(status=200))
+
+        alvo_inicial = MagicMock()
+        alvo_inicial.first.wait_for = AsyncMock()
+
+        campo_senha = MagicMock()
+        campo_senha.first.is_visible = AsyncMock(return_value=True)
+        campo_senha.first.fill = AsyncMock()
+
+        campo_usuario = MagicMock()
+        campo_usuario.first.wait_for = AsyncMock()
+        campo_usuario.first.fill = AsyncMock()
+
+        botao_entrar = MagicMock()
+        botao_entrar.last.click = AsyncMock()
+
+        def locator_side_effect(sel: str) -> MagicMock:
+            if "a:has-text('Entrar')" in sel:
+                return alvo_inicial
+            if sel == "input[type='password']":
+                return campo_senha
+            if "input[type='text']" in sel:
+                return campo_usuario
+            return botao_entrar
+
+        page.locator.side_effect = locator_side_effect
+        page.inner_text = AsyncMock(return_value="Entrar\nUsuário ou senha incorretos.")
+
+        with patch.object(bot.asyncio, "sleep", new=AsyncMock()):
+            with self.assertRaisesRegex(RuntimeError, "Usuário ou senha incorretos"):
+                await bot.fazer_login(
+                    page, bot.ContaConfig("u1", "errada"), bot.DEFAULT_CONFIG, MagicMock()
+                )
 
     async def test_controle_rate_limit_janela_3_logins_por_minuto(self) -> None:
         limiter = bot.ControleRateLimit(max_logins_por_janela=3, janela_s=65.0)
